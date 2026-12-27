@@ -1,0 +1,42 @@
+name: 报告问题
+description: 插件报错、装备缺失、属性或推荐结果异常
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先确认安装包与客户端匹配。这里的内容会公开显示，请遮住账号、角色名和聊天内容，无需上传完整存档。
+  - type: dropdown
+    id: client
+    attributes:
+      label: 游戏客户端
+      options:
+        - 正式服 Retail
+        - 测试服 PTR
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: 游戏和插件版本
+      placeholder: 例如 12.1.7，星盘配装 0.7.2
+    validations:
+      required: true
+  - type: input
+    id: spec
+    attributes:
+      label: 职业和专精
+      description: 如果角色的当前专精和配装方案不同，请分别填写。
+      placeholder: 例如 牧师，当前神圣，方案暗影
+  - type: textarea
+    id: what
+    attributes:
+      label: 遇到了什么问题？
+      description: 写下操作步骤、预期结果和实际结果。装备问题请尽量附物品名或 ID、来源和装等。
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图或错误信息
+      description: 可以粘贴报错文本或拖入截图。如果涉及虚空核心，请附 VoidCore 版本。
