@@ -112,10 +112,12 @@ function NS.BuildCraftPanel(f,reset)
         local key=i
         local b=W.Button(f,12+(i-1)*100,79,97,28,track.title,function()
             ui.crest=key
+            if not C.VenomLevel(f.slot,key) then ui.venom=false end
             reset()
         end)
         b.tip=function(self)
-            W.Tip(self,C.CrestName(key),("装等 %d – %d"):format(C.Level(key,1),C.Level(key,5)))
+            local first,last=C.Level(key,1),C.Level(key,5)
+            if first and last then W.Tip(self,C.CrestName(key),("装等 %d – %d"):format(first,last)) end
         end
         crests[i]=b
     end
@@ -123,12 +125,28 @@ function NS.BuildCraftPanel(f,reset)
         local key=i
         local b=W.Button(f,12+(i-1)*60,114,57,27,"",function()
             ui.craftRank=key
+            ui.venom=false
             reset()
         end)
         b.tip=function(self)
-            W.Tip(self,"成品品质 "..key.."/5",C.CrestName(ui.crest).."  ·  装等 "..C.Level(ui.crest,key))
+            local level=C.Level(ui.crest,key)
+            if level then W.Tip(self,"成品品质 "..key.."/5",C.CrestName(ui.crest).."  ·  装等 "..level) end
         end
         quality[i]=b
+    end
+    -- The space beside the recipe list status is unused by crafting.
+    local venom=W.Button(f,234,325,75,25,"",function()
+        if not C.VenomLevel(f.slot,ui.crest) then return end
+        ui.venom=not ui.venom
+        ui.craftRank=5
+        reset()
+    end,"small")
+    venom.tip=function(self)
+        local level=C.VenomLevel(f.slot,ui.crest)
+        if level then
+            W.Tip(self,"晋升毒液石 ×10","品质 5/5  ·  装等 "..(level-6).." → "..level
+                .."\n仅预览强化效果，不会消耗材料。")
+        end
     end
     local previewItem=W.ItemPreview(f,355)
     local panel=W.Frame(f,12,404,297,175)
@@ -161,6 +179,7 @@ function NS.BuildCraftPanel(f,reset)
     function ui:Open(item)
         effects.overlay:Hide()
         self.committed=item
+        self.venom=C.HasVenom(item) or false
         self.effects={}
         if item and C.recipes[item.itemID] then
             local _,opt=E.Info(item)
@@ -176,6 +195,14 @@ function NS.BuildCraftPanel(f,reset)
         end
     end
     function ui:Refresh(active,list,current)
+        active=active and C.Level(1,1)~=nil
+        local enhanced=active and C.VenomLevel(f.slot,self.crest)
+        if not enhanced then self.venom=false end
+        venom:SetShown(not not enhanced)
+        if enhanced then
+            venom.label:SetText("毒液石 "..enhanced)
+            venom:Paint(self.venom)
+        end
         for i,b in ipairs(crests) do
             b:SetShown(active)
             if active then b:Paint(i==self.crest) end

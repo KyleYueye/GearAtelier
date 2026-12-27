@@ -18,18 +18,43 @@ local function add(dest,list)
     for _,id in ipairs(list) do dest[id]=true end
 end
 
--- S3, 12.2. These are instance keys, never a baked loot table. The PTR
--- sometimes exposes the guide before populating ChallengeMode's map list.
-local mapToJournal={[725]=67,[1195]=558,[1841]=1022,[2284]=1189,
-    [2451]=1197,[2811]=1300,[2874]=1315,[3062]=1329}
-local cmToMap={[541]=725,[169]=1195,[251]=1841,[380]=2284,
-    [403]=2451,[558]=2811,[560]=2874,[593]=3062}
+-- Known rotations supply missing instance keys on cold login. Never apply
+-- these sizes, IDs or token ranges to a different season.
+local rotations={
+    [18]={display=2,firstToken=270910,raids={[1317]=1,[1320]=8,[1324]=1},
+        map={[1877]=1030,[1762]=1041,[2521]=1202,[2813]=1304,
+             [2859]=1309,[2825]=1311,[2923]=1313,[2993]=1322},
+        keys={[249]=1762,[250]=1877,[399]=2521,[584]=2859,
+              [585]=2923,[586]=2825,[587]=2813,[588]=2993}},
+    [19]={display=3,firstToken=281871,raids={[1327]=8,[1328]=1},
+        map={[725]=67,[1195]=558,[1841]=1022,[2284]=1189,
+             [2451]=1197,[2811]=1300,[2874]=1315,[3062]=1329},
+        keys={[541]=725,[169]=1195,[251]=1841,[380]=2284,
+              [403]=2451,[558]=2811,[560]=2874,[593]=3062}},
+}
+local function cacheKey(sd)
+    -- The UI season can arrive later and repeats across expansions. Use
+    -- the global season ID for storage, and check the UI number if supplied.
+    if type(sd)=="table" and positive(sd.season) and
+        positive(sd.class) and type(sd.locale)=="string" then
+        return table.concat({sd.season,sd.class,sd.locale},"/")
+    end
+end
+local function identity()
+    local season,display=NS.Advisor.SeasonKey()
+    local _,_,class=UnitClass("player")
+    if issecretvalue and issecretvalue(class) then return end
+    local id={season=season,display=display,class=class,locale=GetLocale()}
+    return cacheKey(id),id
+end
 
 function Scan.Saved()
-    local sd=GearAtelierDB and GearAtelierDB.seasonLoot
-    if type(sd)~="table" or sd.schema~=1 or not sd.live or not NS.Advisor.IsSeasonThree(sd) then return end
-    local _,_,class=UnitClass("player")
-    if (issecretvalue and issecretvalue(class)) or class~=sd.class or sd.locale~=GetLocale() then return end
+    local key=identity()
+    if not key or not GearAtelierDB then return end
+    local sd=GearAtelierDB.seasonLoot
+    local history=GearAtelierDB.seasonLootHistory
+    if cacheKey(sd)~=key then sd=type(history)=="table" and history[key] end
+    if cacheKey(sd)~=key or sd.schema~=1 or not sd.live or not NS.Advisor.MatchesSeason(sd) then return end
     if type(sd.dungeons)=="table" and type(sd.dungeonInstanceIDs)=="table" and
         type(sd.raids)=="table" and type(sd.instanceNames)=="table" then return sd end
 end
@@ -37,7 +62,7 @@ local function blocked()
     if InCombatLockdown() then return "请在脱战后更新" end
     if IsInInstance and IsInInstance() then return "请在副本外更新" end
     if EncounterJournal and EncounterJournal:IsShown() then return "请先关闭冒险指南" end
-    if not NS.Advisor.IsSeasonThree() then return "仅支持第 3 赛季" end
+    if job and job.key and identity()~=job.key then return "赛季或角色已变化，请重新更新" end
 end
 
 -- Some builds don't expose the last selection via getters. Track user
@@ -76,18 +101,29 @@ local function journal(fn,...)
 end
 
 local function discover()
+    local key,profile=identity()
+    if not key or profile.class~=job.class then return nil,"赛季或职业信息尚未就绪" end
+    job.key=key
+    local knownSeason=rotations[profile.season]
+    if knownSeason and profile.display and knownSeason.display~=profile.display then knownSeason=nil end
+    job.rotation=knownSeason
     local cm=C_ChallengeMode or {}
     local maps=get(cm.GetMapTable) or {}
-    local known,byMap,byName,seasonal={},{},{},{}
-    local raids={[1327]=true,[1328]=true}
-    local weekly={}
+    local known,byMap,byName,seasonal,raids,weekly={},{},{},{},{},{}
     local kind=Enum and Enum.WeeklyRewardChestThresholdType and Enum.WeeklyRewardChestThresholdType.Raid
     if kind and C_WeeklyRewards then
         for i=1,3 do
-            for _,r in ipairs(get(C_WeeklyRewards.GetActivityEncounterInfo,kind,i) or {}) do
-                if positive(r.instanceID) then weekly[r.instanceID]=true end
+            for _,row in ipairs(get(C_WeeklyRewards.GetActivityEncounterInfo,kind,i) or {}) do
+                if positive(row.instanceID) then weekly[row.instanceID]=true end
             end
         end
+    end
+    local function raidSource(id,name)
+        if positive(id) and name~="至暗之夜" and name~="Midnight" then raids[id]=true end
+    end
+    local function index(t,k,id)
+        if not k then return end
+        if t[k]==nil then t[k]=id elseif t[k]~=id then t[k]=false end
     end
     for t=1,get(EJ_GetNumTiers) or 0 do
         EJ_SelectTier(t)
@@ -99,36 +135,61 @@ local function discover()
                 local id,name,_,_,_,_,_,_,_,_,map=EJ_GetInstanceByIndex(i,isRaid)
                 if not positive(id) then break end
                 if not positive(map) then map=select(10,EJ_GetInstanceInfo(id)) end
-                known[id]={tier=t,name=name,map=map}
+                known[id]={tier=t,name=name,map=map,raid=isRaid}
                 if isRaid then
-                    if (weekly[id] or weekly[map]) and positive(map) then raids[id]=true end
-                elseif positive(map) then
-                    byMap[map]=id
-                    if name then byName[name]=id end
+                    if active or weekly[id] or weekly[map] then raidSource(id,name) end
+                elseif name~="史诗钥石地下城" and name~="傳奇鑰石地城" and name~="Mythic Keystone Dungeons"
+                    and (not MYTHIC_PLUS_DUNGEONS or name~=MYTHIC_PLUS_DUNGEONS) then
+                    if positive(map) then index(byMap,map,id) end
+                    index(byName,name,id)
                     if active then seasonal[id]=true end
                 end
             end
         end
     end
+    local vc=VoidCoreDB and VoidCoreDB.ptrSeasons and VoidCoreDB.ptrSeasons[job.class]
+    if type(vc)~="table" or not vc.live or vc.season~=profile.season or
+        (vc.display and profile.display and vc.display~=profile.display) then
+        vc=nil
+    end
+    if knownSeason then
+        for id in pairs(knownSeason.raids) do raids[id]=true end
+    elseif vc then
+        for id in pairs(vc.raidInstanceIDs or {}) do raidSource(id,(vc.instanceNames or {})[id]) end
+        for _,boss in pairs(vc.raids or {}) do
+            raidSource(boss.instanceID,(vc.instanceNames or {})[boss.instanceID])
+        end
+    end
+    if not next(raids) then return nil,"当季团本列表未就绪" end
     local chosen={}
     if #maps>0 then
-        for _,key in ipairs(maps) do
-            local name,_,_,_,_,map=get(cm.GetMapUIInfo,key)
-            if not positive(map) then map=cmToMap[key] end
-            local id=byMap[map] or mapToJournal[map] or byName[name]
-            if not id and map then id=get(C_EncounterJournal.GetInstanceForGameMap,map) end
-            if not positive(id) or chosen[id] then return nil,"钥石地图未就绪" end
+        for _,cmID in ipairs(maps) do
+            local name,_,_,_,_,map=get(cm.GetMapUIInfo,cmID)
+            local expected=knownSeason and knownSeason.keys[cmID]
+            if knownSeason and (not expected or positive(map) and map~=expected) then
+                return nil,"钥石地图与当前赛季不符"
+            end
+            if not positive(map) then map=expected end
+            local id=positive(map) and (byMap[map] or get(C_EncounterJournal.GetInstanceForGameMap,map))
+            if not positive(id) then id=knownSeason and knownSeason.map[map] or byName[name] end
+            if not positive(id) or chosen[id] or known[id] and known[id].raid then return nil,"钥石地图未就绪" end
             chosen[id]=true
         end
-        if #maps<8 then return nil,"钥石地图尚未加载完整" end
-    elseif #sorted(seasonal)==8 then
-        chosen=seasonal
+        if knownSeason and #maps~=#sorted(knownSeason.map) then return nil,"钥石地图尚未加载完整" end
+    elseif knownSeason then
+        for _,id in pairs(knownSeason.map) do chosen[id]=true end
+    elseif vc and vc.dungeonInstanceIDs and #vc.dungeonInstanceIDs>0 then
+        add(chosen,vc.dungeonInstanceIDs)
     else
-        for _,id in pairs(mapToJournal) do chosen[id]=true end
+        chosen=seasonal
     end
+    if not next(chosen) then return nil,"当季地下城列表未就绪" end
+    local previous=Scan.Saved()
+    if previous and #sorted(chosen)<#previous.dungeonInstanceIDs then return nil,"钥石地图尚未加载完整" end
     local list,names,encounters={},{},{}
     local function source(id,raid)
         local info=known[id] or {}
+        if not raid and knownSeason and positive(info.map) and knownSeason.map[info.map]~=id then return end
         local name=info.name or get(EJ_GetInstanceInfo,id)
         if not name or name=="" then return end
         names[id]=name
@@ -136,17 +197,29 @@ local function discover()
         EJ_SelectInstance(id)
         if raid then
             local count=0
+            local expected=knownSeason and knownSeason.raids[id]
+            local has=C_EncounterJournal.InstanceHasDifficultyID or EJ_IsValidInstanceDifficulty
+            local myth,flex=get(has,16),get(has,233)
+            local optional=expected==1 or (not expected and myth~=true)
+            local skip=optional and myth==false and flex==false
+            local difficulties={}
+            for _,diff in ipairs({14,15,16}) do
+                if diff==16 and not skip or diff~=16 and (expected or get(has,diff)~=false) then
+                    difficulties[#difficulties+1]=diff
+                end
+            end
+            if #difficulties==0 then return end
             for i=1,80 do
                 local label,_,boss,_,_,parent=EJ_GetEncounterInfoByIndex(i,id)
                 if not label then break end
                 if not positive(boss) or (positive(parent) and parent~=id) or encounters[boss] then return end
                 encounters[boss]=label
                 count=count+1
-                for _,diff in ipairs({14,15,16}) do
-                    list[#list+1]={id=id,tier=info.tier,diff=diff,boss=boss,flex=id==1328 and diff==16}
+                for _,diff in ipairs(difficulties) do
+                    list[#list+1]={id=id,tier=info.tier,diff=diff,boss=boss,flex=optional and diff==16}
                 end
             end
-            if count<(id==1327 and 8 or 1) then return end
+            if count==0 or expected and count~=expected then return end
         else
             list[#list+1]={id=id,tier=info.tier,diff=23}
         end
@@ -156,16 +229,20 @@ local function discover()
     for _,id in ipairs(dungeons) do if not source(id,false) then return nil,"地下城列表未就绪" end end
     for _,id in ipairs(sorted(raids)) do if not source(id,true) then return nil,"团本列表未就绪" end end
     return list,{instanceNames=names,dungeonInstanceIDs=dungeons,dungeons={},raids={},
-        raidEncounterCacheNames=encounters,season=19,display=3,class=job.class,
+        raidEncounterCacheNames=encounters,season=profile.season,display=profile.display,class=job.class,
         locale=GetLocale(),build=select(2,GetBuildInfo()),schema=1}
 end
 
 local function wearable(id,raid)
-    if raid and id>=281871 and id<=281890 then return true end
+    -- Five slot tokens for four armor types. The final boss's universal
+    -- curio (270909) is not eligible for a Voidcore roll.
+    local token=raid and job.rotation and job.rotation.firstToken
+    if token and id>=token and id<token+20 then return true end
+    if id==270909 or id==6948 or id==258045 then return false end
     local _,_,_,loc,_,class,sub=C_Item.GetItemInfoInstant(id)
     if not class then NS.Loot.Request(id);return end
     if (class~=2 and class~=4) or not loc or loc=="" or class==4 and sub==5 then return false end
-    if get(C_Item.IsCosmeticItem,id) then return false end
+    if get(C_Item.IsCosmeticItem,id) or get(C_Item.IsDecorItem,id) then return false end
     for _,slot in ipairs(NS.Plans.slots) do
         if NS.Loot.Fits(loc,slot,72) then return true end
     end
@@ -176,8 +253,7 @@ local function selectSource(task)
     EJ_SelectInstance(task.id)
     local diff=task.diff
     if task.flex then
-        -- The guide uses the base difficulty on some PTR builds even
-        -- though MapDifficulty advertises the flex variant.
+        -- The guide normally uses base Mythic even for flex instances.
         diff=task.tries>4 and 233 or get(C_EncounterJournal.GetBaseDifficultyID,233) or 16
         if not positive(diff) then diff=16 end
     end
@@ -193,6 +269,7 @@ end
 local function read(task)
     if not selectSource(task) then return end
     local known={}
+    task.links=task.links or {}
     local function pool(class,spec)
         EJ_SetLootFilter(class,spec)
         local n=EJ_GetNumLoot()
@@ -204,7 +281,12 @@ local function read(task)
             if not positive(id) or task.boss and positive(row.encounterID) and row.encounterID~=task.boss then return end
             if class==0 then known[id]=wearable(id,task.diff~=23) end
             if known[id]==nil then return end
-            if known[id] then result[id]=true end
+            if known[id] then
+                result[id]=true
+                local link=row.link
+                if not (issecretvalue and issecretvalue(link)) and type(link)=="string"
+                    and tonumber(link:match("item:(%d+)"))==id then task.links[id]=link end
+            end
         end
         return sorted(result)
     end
@@ -219,7 +301,12 @@ local function read(task)
         parts[#parts+1]=table.concat(ids,",")
     end
     if matched==0 and not task.boss then return end
-    return {all=all,bySpec=bySpec},table.concat(parts,"/")
+    local links={}
+    for _,id in ipairs(all) do
+        if task.links[id] then links[id]=task.links[id]
+        elseif not job.rotation and task.tries<3 then return end
+    end
+    return {all=all,bySpec=bySpec,links=links},table.concat(parts,"/")
 end
 
 local function splitDungeon(task)
@@ -242,7 +329,9 @@ local function accept(task,pool)
         local bucket=task.parts
         bucket.all=bucket.all or {}
         add(bucket.all,pool.all)
-        local merged={all=sorted(bucket.all),bySpec={}}
+        bucket.links=bucket.links or {}
+        for item,link in pairs(pool.links) do bucket.links[item]=link end
+        local merged={all=sorted(bucket.all),bySpec={},links=bucket.links}
         for spec,list in pairs(pool.bySpec) do
             bucket[spec]=bucket[spec] or {}
             add(bucket[spec],list)
@@ -250,16 +339,21 @@ local function accept(task,pool)
         end
         data.dungeons[id]=merged
     else
-        local r=data.raids[task.boss] or {instanceID=id,bySpec={}}
+        local r=data.raids[task.boss] or {instanceID=id,bySpec={},linksByDiff={}}
         data.raids[task.boss]=r
         r[task.diff]=pool.all
         r.bySpec[task.diff]=pool.bySpec
+        r.linksByDiff[task.diff]=pool.links
         if task.flex then r.mythicJournalID=233 end
     end
 end
 
 local function publish()
     local sd=job.data
+    local current,profile=identity()
+    if cacheKey(sd)~=current or not NS.Advisor.MatchesSeason(sd) then return end
+    sd.display=sd.display or profile.display
+    local old=Scan.Saved()
     local found={}
     for _,id in ipairs(sd.dungeonInstanceIDs) do
         local d=sd.dungeons[id]
@@ -269,12 +363,21 @@ local function publish()
         if not any then return end
         add(found,d.all)
     end
-    local bosses,raidMatches=0,{}
+    local bosses,raidMatches,seen=0,{},{}
     for id in pairs(sd.raidEncounterCacheNames) do
         local boss=sd.raids[id]
-        if not boss or not boss[14] or not boss[15] or (not boss[16] and boss.instanceID~=1328) then return end
+        if not boss then return end
+        local expected=job.rotation and job.rotation.raids[boss.instanceID]
+        if expected and (not boss[14] or not boss[15] or expected>1 and not boss[16]) then return end
+        if not boss[16] and boss[15] then sd.flexFallback=true end
+        if old and old.raids[id] then
+            for _,diff in ipairs({14,15,16}) do
+                if old.raids[id][diff] and not boss[diff] then return end
+            end
+        end
         bosses=bosses+1
         for _,diff in ipairs({14,15,16}) do
+            if boss[diff] then seen[diff]=true end
             add(found,boss[diff] or {})
             for spec,list in pairs(boss.bySpec[diff] or {}) do
                 if #list>0 then
@@ -286,7 +389,10 @@ local function publish()
     end
     -- An individual encounter may have no loot for a spec. An empty
     -- spec across the entire difficulty indicates a failed filter read.
-    for _,diff in ipairs({14,15,16}) do
+    if old then
+        for id in pairs(old.raids) do if not sd.raids[id] then return end end
+    end
+    for diff in pairs(seen) do
         for _,spec in ipairs(job.specs) do
             if not (raidMatches[diff] and raidMatches[diff][spec.id]) then return end
         end
@@ -295,6 +401,14 @@ local function publish()
     sd.bosses=bosses
     sd.time=get(time) or get(GetServerTime)
     sd.live=true
+    if not GearAtelierDB then GearAtelierDB={plans={},active=1,version=1} end
+    local previous=GearAtelierDB.seasonLoot
+    local key=cacheKey(previous)
+    local history=GearAtelierDB.seasonLootHistory
+    if type(history)~="table" then history={} end
+    if key and key~=job.key then history[key]=previous end
+    history[job.key]=nil
+    GearAtelierDB.seasonLootHistory=history
     GearAtelierDB.seasonLoot=sd
     return ("更新完成   %d 个地下城 · %d 个团本首领 · %d 件装备及兑换物"):format(#sd.dungeonInstanceIDs,bosses,sd.items)
 end

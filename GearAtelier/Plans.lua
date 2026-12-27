@@ -20,7 +20,7 @@ local function fieldNames(item)
     local row = {}
     for _, key in ipairs({"itemID","link","kind","source","sourceID","name","icon","equipLoc",
             "quality","ilvl","track","rank","guid","specID","raidName","tokenID",
-            "crest","craftRank","craftOption","effectID"}) do
+            "crest","craftRank","craftOption","effectID","season"}) do
         local v = item[key]
         if type(v) == "string" or type(v) == "number" then row[key] = v end
     end
@@ -306,6 +306,9 @@ function P.Set(slot, item)
     end
     checkpoint()
     p.items[slot] = item and fieldNames(item) or nil
+    if item and (item.kind=="tier" or item.kind=="craft" or item.kind=="fabled") and NS.Advisor then
+        p.items[slot].season=item.season or NS.Advisor.SeasonKey()
+    end
     if slot==16 and P.OffLocked(item,p.specID) then p.items[17] = nil end
     return true
 end

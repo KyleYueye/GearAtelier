@@ -233,11 +233,12 @@ local function header(f)
     update.tip=function(self)
         if scan.Busy() then W.Tip(self,"正在扫描","点击取消");return end
         local sd=scan.Saved()
-        local text="在副本外扫描地下城和团本掉落，保存到当前角色。"
+        local _,display=NS.Advisor.SeasonKey()
+        local text=(display and "第 "..display.." 赛季  ·  " or "").."在副本外更新掉落"
         if sd then
             local stamp=sd.time and date and date("%m-%d %H:%M",sd.time)
             text=text.."\n上次更新  "..(stamp or "").."  ·  "..sd.items.." 件"
-            if sd.flexFallback then text=text.."\n齿轮堡弹性史诗沿用英雄物品列表。" end
+            if sd.flexFallback then text=text.."\n部分弹性史诗预览沿用英雄物品列表。" end
         end
         W.Tip(self,"更新赛季装备",text)
     end
@@ -410,6 +411,13 @@ function NS.Refresh(appearance)
     f.undo:SetEnabled(not not P.CanUndo())
     f.undo:SetAlpha(P.CanUndo() and 1 or .42)
     local count=NS.Tier.Count(p.items)
+    local fabled=NS.Advisor.IsSeasonThree()
+    if f.hasFabled~=fabled then
+        f.hasFabled=fabled
+        f.season:ClearAllPoints()
+        f.season:SetPoint("TOPLEFT",f,"TOPLEFT",fabled and 221 or 303,-580)
+        f.fabled:SetShown(fabled)
+    end
     f.season:Paint(f.picker:IsShown() and f.picker.tab=="tier")
     f.season.label:SetText("职业套装     "..count.."/5")
     f.fabled:Paint(f.picker:IsShown() and f.picker.tab=="fabled")
@@ -523,16 +531,17 @@ events:SetScript("OnEvent",function(_,event,unit)
 end)
 -- VoidCore swaps the season table after its async journal scan, without an
 -- external callback. Watch for that swap only while this window is visible.
-local elapsed,lastSeason,lastObtained=0,nil,nil
+local elapsed,lastSeason,lastObtained,lastID=0,nil,nil,nil
 watchSeason=function(_,dt)
     elapsed=elapsed+dt
     if elapsed<2 then return end
     elapsed=0
     local season=NS.Loot.Season()
+    local id=NS.Advisor.SeasonKey()
     local total=0
     for _ in pairs(VoidCoreCharDB and VoidCoreCharDB.obtained or {}) do total=total+1 end
-    if season~=lastSeason or total~=lastObtained or root.panel.data.mode=="pending" then
-        lastSeason,lastObtained=season,total
+    if season~=lastSeason or id~=lastID or total~=lastObtained or root.panel.data.mode=="pending" then
+        lastSeason,lastObtained,lastID=season,total,id
         schedule(false)
     end
 end
