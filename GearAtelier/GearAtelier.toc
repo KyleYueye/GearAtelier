@@ -1,0 +1,27 @@
+## Interface: 120200
+## Title: |cffE5CA92Gear Atelier|r
+## Title-zhCN: |cffE5CA92星盘|r · 配装助手
+## Notes: Plan equipment, compare stats, and rank VoidCore targets. /pz
+## Notes-zhCN: 预览配装、比较属性、规划虚空核心。输入 /pz 打开。
+## Version: 0.7.0
+## Category-zhCN: 装备
+## IconTexture: Interface\AddOns\GearAtelier\Art\Seal
+## SavedVariablesPerCharacter: GearAtelierDB
+## OptionalDeps: VoidCore
+
+CoreAdvisor.lua
+Loot.lua
+Tier.lua
+Fabled.lua
+RecipeData.lua
+Embellishments.lua
+Craft.lua
+Stats.lua
+Plans.lua
+SeasonScan.lua
+Widgets.lua
+CraftPanel.lua
+Picker.lua
+Panel.lua
+Main.lua
+Minimap.lua
