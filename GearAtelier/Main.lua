@@ -482,7 +482,7 @@ local function toggle()
     if not root then build() end
     root:Show()
 end
-SLASH_GEARATELIER1="/pz"
+SLASH_GEARATELIER1="/ga"
 SLASH_GEARATELIER2="/gearatelier"
 SlashCmdList.GEARATELIER=toggle
 

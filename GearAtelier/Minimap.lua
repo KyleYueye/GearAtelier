@@ -88,7 +88,7 @@ local function create()
         if dragging then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("星盘 · 配装助手", 1, .83, .52)
-        GameTooltip:AddLine("左键打开或关闭   /pz", 1, 1, 1)
+        GameTooltip:AddLine("左键打开或关闭   /ga", 1, 1, 1)
         if onMap() then GameTooltip:AddLine("拖动调整位置", .58, .83, .84) end
         GameTooltip:Show()
     end)
