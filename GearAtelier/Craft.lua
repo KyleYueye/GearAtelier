@@ -4,26 +4,64 @@ NS.Craft=C
 local Loot=NS.Loot
 local professions={[164]="锻造",[165]="制皮",[171]="炼金",[197]="裁缝",[202]="工程学",
     [333]="附魔",[755]="珠宝加工",[773]="铭文"}
--- CurrencyTypes, MCRCurrency, ItemBonus and ItemScalingConfig, XPTR 71601.
 -- A craft has a crest and a quality, never a Hero/Myth upgrade track.
-C.crests={
-    {title="仅用火花",base=337},
-    {title="英雄纹章",base=350,bonus=14090,currency=3600},
-    {title="神话纹章",base=363,bonus=14089,currency=3602},
+-- Only button titles are independent of the season. Read the active
+-- data when the list is rebuilt, even if the panel was already open.
+C.crests={{title="仅用火花"},{title="英雄纹章"},{title="神话纹章"}}
+local tides={
+    spark=274476,bonus=13751,single=14001,double=14004,
+    {base=292},
+    {base=305,bonus=13835,currency=3445},
+    {base=318,bonus=13836,currency=3446},
 }
+local shadows={
+    spark=3626-2147483648,bonus=14087,single=14097,double=14096,
+    {base=337,sparkCurrency=3626},
+    {base=350,bonus=14090,currency=3600},
+    {base=363,bonus=14089,currency=3602},
+}
+local unavailable="本赛季制造数据暂不可用"
+local function season()
+    if NS.Advisor.IsSeasonThree() then return shadows end
+    if NS.Advisor.IsSeasonTwo() then return tides end
+end
 local offsets={0,3,6,9,13}
 function C.Level(crest,quality)
-    return C.crests[crest].base+offsets[quality]
+    local data=season()
+    if data then return data[crest].base+offsets[quality] end
+end
+-- Ascendant Venomstone adds six levels to a top-quality Tidal craft.
+local venomSlots={[2]=true,[13]=true,[14]=true,[16]=true,[17]=true}
+local function canAscend(data,slot,crest)
+    return data==tides and venomSlots[slot] and (crest==2 or crest==3)
+end
+function C.VenomLevel(slot,crest)
+    local data=season()
+    if canAscend(data,slot,crest) then return data[crest].base+offsets[5]+6 end
+end
+function C.HasVenom(item)
+    -- Only recognize the craft bonus in the prefix we serialize. Gems and
+    -- modifiers elsewhere in a link can use the same numeric ID.
+    return item and item.link and item.link:find("::13:%d+:12214:13667:13852:")~=nil
 end
 local function plain(v) return not (issecretvalue and issecretvalue(v)) end
 function C.CrestName(key)
-    local track=C.crests[key]
+    local data=season()
+    if not data then return unavailable end
+    local track=data[key]
+    local currency=track.currency or track.sparkCurrency
+    if not currency then
+        local name=C_Item.GetItemInfo(data.spark)
+        if plain(name) and name and name~="" then return name end
+        Loot.Request(data.spark)
+        return "潮汐火花"
+    end
     local fn=C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo
     if fn then
-        local ok,data=pcall(fn,track.currency or 3626)
-        if ok and plain(data) and data and plain(data.name) and data.name and data.name~="" then return data.name end
+        local ok,info=pcall(fn,currency)
+        if ok and plain(info) and info and plain(info.name) and info.name and info.name~="" then return info.name end
     end
-    return track.title
+    return C.crests[key].title
 end
 
 -- Each pair of reagent qualities uses one bonus tree. Higher reagent quality
@@ -61,8 +99,9 @@ end
 function C.Cost(item)
     local r=C.recipes[item.itemID]
     if not r then return "" end
-    local crest=C.crests[item.crest]
-    return ("品质 %d/5  ·  火花 ×%d"):format(item.craftRank,r.sparks)..(crest.currency and "  ·  纹章 ×80" or "")
+    return ("品质 %d/5  ·  火花 ×%d"):format(item.craftRank,r.sparks)
+        ..(item.crest~=1 and "  ·  纹章 ×80" or "")
+        ..(C.HasVenom(item) and "\n晋升毒液石 ×10" or "")
 end
 function C.Description(item)
     local r=C.recipes[item.itemID]
@@ -80,50 +119,24 @@ C.Conflict=NS.Embellishments.Conflict
 C.Occupied=NS.Embellishments.Occupied
 C.EmbellishmentName=NS.Embellishments.Name
 
-local armor={"plate","plate","mail","leather","cloth","plate","mail","cloth","cloth","leather","leather","leather","mail"}
-local armorKind={plate=true,mail=true,leather=true,cloth=true}
--- Fallback weapon proficiencies for an empty client item-spec cache.
-local uses={
-    dagger={1,3,4,5,7,8,9,11,13}, sword={1,2,3,4,6,8,9,10,12,13},
-    axe={1,2,3,4,6,7,10,12,13}, mace={1,2,4,5,6,7,10,11,13},
-    axe2h={1,2,3,6,7,13}, mace2h={1,2,6,7,11,13}, sword2h={1,2,3,6,13},
-    polearm={1,2,3,6,10,11}, staff={1,3,5,7,8,9,10,11,13},
-    fist={1,3,4,7,10,11,12,13}, warglaive={12}, wand={5,8,9},
-    shield={1,2,7}, gun={3}, bow={3},
-}
 local function contains(t,n)
     for _,v in ipairs(t) do if v==n then return true end end
     return false
 end
-local function primary(spec)
-    local api=C_SpecializationInfo or {}
-    local count=api.GetNumSpecializations or GetNumSpecializations
-    local info=api.GetSpecializationInfo or GetSpecializationInfo
-    if not count or not info then return end
-    for i=1,count() do
-        local id,_,_,_,_,stat=info(i)
-        if id==spec then return stat end
-    end
-end
-local function eligible(r,slot,class,stat)
-    if r.slot~=slot and not (slot==12 and r.slot==11 or slot==14 and r.slot==13 or slot==17 and r.slot==16) then return false end
-    if armorKind[r.kind] then return armor[class]==r.kind end
-    if r.primary and stat and not r.primary:find(tostring(stat),1,true) then return false end
-    if uses[r.kind] and not contains(uses[r.kind],class) then return false end
-    return true
-end
-local function forSpec(id,r,spec)
-    if r.slot<16 or not C_Item.GetItemSpecInfo then return true end
-    local ok,list=pcall(C_Item.GetItemSpecInfo,id)
-    if ok and plain(list) and type(list)=="table" and #list>0 then return contains(list,spec) end
-    return true
+local function candidate(r,slot)
+    return r.slot==slot or (slot==12 and r.slot==11) or (slot==14 and r.slot==13)
+        or (slot==17 and r.slot==16)
 end
 
 -- Currency reagent IDs carry the high bit in item strings. The modifier
 -- keys are specific to the recipe's ModifiedCraftingSpellSlot order.
-local function makeLink(id,r,spec,settings,opt,effect,compact)
-    local crest,rank=C.crests[settings.crest],settings.craftRank
-    local tags={12214,13667,12492+rank,14087,r.sparks==4 and 14096 or 14097}
+local function makeLink(id,r,spec,settings,opt,effect,compact,data,ascend)
+    local crest,rank=data[settings.crest],settings.craftRank
+    local tags={12214,13667}
+    if ascend then tags[#tags+1]=13852 end
+    tags[#tags+1]=12492+rank
+    tags[#tags+1]=data.bonus
+    tags[#tags+1]=r.sparks==4 and data.double or data.single
     if r.embellished then tags[#tags+1]=8960 end
     if effect then
         for _,bonus in ipairs(effect.bonuses) do tags[#tags+1]=bonus end
@@ -139,7 +152,7 @@ local function makeLink(id,r,spec,settings,opt,effect,compact)
     add(38,3+rank)
     add(40,r.data)
     if not compact then
-        add(r.sparkKey,3626-2147483648)
+        add(r.sparkKey,data.spark)
         if effect then add(r.effectKey,effect.id) end
         if opt then add(r.statKey,opt.id) end
         if crest.currency then add(r.crestKey,crest.currency-2147483648) end
@@ -164,22 +177,26 @@ local function verified(link,target,opt)
     end
     return "ok"
 end
-local function build(id,r,slot,spec,settings)
+local function build(id,r,slot,spec,settings,data,ctx)
     local _,_,_,loc,icon=C_Item.GetItemInfoInstant(id)
     if not loc then return nil,"loading" end
-    if not Loot.Fits(loc,slot,spec) then return end
+    local ok=NS.Equipment.Check({itemID=id},slot,spec,ctx)
+    if ok==nil then return nil,"loading" end
+    if not ok then return end
     local name,_,quality=C_Item.GetItemInfo(id)
     if not name then return nil,"loading" end
-    if quality~=4 or not forSpec(id,r,spec) then return end
+    if quality~=4 then return end
     local pick=settings[r.mode]
     local opt=C[r.mode] and C[r.mode][pick]
     local effect=NS.Embellishments.Select(r,settings.effects and settings.effects[id])
-    local target=C.Level(settings.crest,settings.craftRank)
-    local link=makeLink(id,r,spec,settings,opt,effect,false)
+    local ascend=settings.venom and settings.craftRank==5 and canAscend(data,slot,settings.crest)
+    local target=data[settings.crest].base+offsets[settings.craftRank]+(ascend and 6 or 0)
+    local link=makeLink(id,r,spec,settings,opt,effect,false,data,ascend)
     local check=verified(link,target,opt)
     if check~="ok" then
-        -- Older PTR clients may not accept currency material modifiers.
-        link=makeLink(id,r,spec,settings,opt,effect,true)
+        -- Keep the same stat and level bonuses if the client rejects
+        -- the optional recipe-specific reagent fields.
+        link=makeLink(id,r,spec,settings,opt,effect,true,data,ascend)
         check=verified(link,target,opt)
     end
     if check~="ok" then return nil,check end
@@ -192,14 +209,14 @@ end
 local priority={pair=1,cog=2,fixed=3}
 function C.List(slot,spec,settings)
     local rows={}
-    if not NS.Advisor.IsSeasonThree() then return rows,"制造装等表仅适用于 12.2 第 3 赛季" end
-    local _,_,class=UnitClass("player")
-    if not plain(class) or not armor[class] then return rows,"等待职业数据" end
-    local stat=primary(spec)
+    local data=season()
+    if not data then return rows,unavailable end
+    local ctx=NS.Equipment.Context(spec)
+    if not ctx.class then return rows,"等待职业数据" end
     local loading,mismatch=false,nil
     for id,r in pairs(C.recipes) do
-        if eligible(r,slot,class,stat) then
-            local row,why=build(id,r,slot,spec,settings)
+        if candidate(r,slot) then
+            local row,why=build(id,r,slot,spec,settings,data,ctx)
             if row then rows[#rows+1]=row
             elseif why=="loading" then
                 loading=true

@@ -391,7 +391,7 @@ function W.ItemPreview(f,y)
         if not item then return end
         name:SetText(W.Name(item))
         level:SetText("装等 "..item.ilvl)
-        local result,primary=NS.Stats.ItemValues(item)
+        local result,primary=NS.Stats.ItemValues(item,NS.Plans.Current().specID)
         local parts={}
         if result then
             for i,value in ipairs(result) do

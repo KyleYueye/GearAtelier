@@ -141,23 +141,28 @@ function NS.BuildPanel(root)
     f.comparison=W.Label(f,"较实装",236,46,71,20,12,"muted","RIGHT")
     W.Rect(f,15,70,294,1,"border")
     local lines={}
+    local lineHeight=35
     for i,key in ipairs({"primary","stamina","haste","crit","mastery","versatility"}) do
-        local y=72+(i-1)*39
-        if i%2==1 then W.Rect(f,10,y,304,38,"card",.61,"BORDER") end
-        W.Art(f,key,17,y+10,18,key)
+        local y=72+(i-1)*lineHeight
+        local h=lineHeight-1
+        if i%2==1 then W.Rect(f,10,y,304,h,"card",.61,"BORDER") end
+        W.Art(f,key,17,y+8,18,key)
         lines[i]={
-            title=W.Label(f,"",43,y,52,38,15,"text"),
-            value=W.Label(f,"",89,y,68,38,16,"text","RIGHT"),
-            percent=W.Label(f,"",159,y,74,38,14,"dim","RIGHT"),
-            delta=W.Label(f,"",235,y,72,38,14,"dim","RIGHT"),
+            title=W.Label(f,"",43,y,52,h,15,"text"),
+            value=W.Label(f,"",89,y,68,h,16,"text","RIGHT"),
+            percent=W.Label(f,"",159,y,74,h,14,"dim","RIGHT"),
+            delta=W.Label(f,"",235,y,72,h,14,"dim","RIGHT"),
         }
         local index=i
-        W.Hover(f,10,y,304,38,function(self) statTip(self,f.data,index) end)
+        W.Hover(f,10,y,304,h,function(self) statTip(self,f.data,index) end)
     end
+    f.basis=W.Label(f,"",10,282,304,25,12,"dim","CENTER")
     W.Rect(f,15,307,294,1,"border")
-    local modeTip=W.Hover(f,162,10,145,33,function(self)
-        W.Tip(self,"属性",f.data.note)
-    end)
+    local function showBasis(self)
+        W.Tip(self,"属性计算说明",f.data.note..(f.data.detail and ("\n"..f.data.detail) or ""))
+    end
+    W.Hover(f,10,282,304,25,showBasis)
+    local modeTip=W.Hover(f,162,10,145,33,showBasis)
     local switch=W.Button(f,208,11,100,30,"",function()
         W.HideTip()
         local ok,reason=P.SwitchPlayerSpec()
@@ -213,6 +218,13 @@ function NS.BuildPanel(root)
     function f:Refresh(p)
         local data=NS.Stats.Calculate(p.items,p.specID)
         self.data=data
+        local basis=data.note
+        if data.mode=="live" or data.mode=="estimate" then
+            basis="以角色当前属性为基础，含合剂、附魔和宝石加成"
+        elseif data.mode=="snapshot" then
+            basis="按专精记录估算，含当时的合剂、附魔和宝石加成"
+        end
+        self.basis:SetText(basis)
         self.badge:SetText(({live="当前实装",estimate="配装预估",snapshot="专精记录预估",gear="装备合计",pending="读取中",locked="暂不可用"})[data.mode])
         local other=p.specID~=P.ActiveSpec()
         switch:SetShown(other)

@@ -17,17 +17,72 @@ local function currentNumber(fn)
     end
 end
 
--- A class set can be previewed even when the journal cache is unavailable.
-function Advisor.IsSeasonThree(sd)
+-- Keep discovery separate from the small list of known upgrade tracks.
+-- The display number alone repeats between expansions.
+function Advisor.SeasonKey()
     local api = C_MythicPlus or {}
     local season = currentNumber(api.GetCurrentSeason)
-    local display = currentNumber(api.GetCurrentUIDisplaySeason)
-    return (not season or season == 19) and (not display or display == 3)
-        and (not sd or ((not sd.season or sd.season == 19) and (not sd.display or sd.display == 3)))
+    local display = currentNumber(api.GetCurrentUIDisplaySeason) or currentNumber(api.GetCurrentSeasonValues)
+    if not season then
+        local version=GetBuildInfo and GetBuildInfo()
+        if version and version:match("^12%.1%.") and (not display or display==2) then season=18
+        elseif version and version:match("^12%.2%.") and (not display or display==3) then season=19 end
+    end
+    return season,display or (season==18 and 2 or season==19 and 3 or nil)
+end
+function Advisor.MatchesSeason(sd)
+    if not sd then return false end
+    local season,display=Advisor.SeasonKey()
+    if season and sd.season and season~=sd.season then return false end
+    if display and sd.display and display~=sd.display then return false end
+    return (season and sd.season and season==sd.season) or (display and display==sd.display) or false
+end
+local function known(sd,id,number)
+    local season,display=Advisor.SeasonKey()
+    return season==id and (not display or display==number) and (not sd or Advisor.MatchesSeason(sd))
+end
+function Advisor.IsSeasonTwo(sd)
+    return known(sd,18,2)
+end
+function Advisor.IsSeasonThree(sd)
+    return known(sd,19,3)
 end
 
--- Borrowed data. Never edit or sort any table returned by Season().
-function Advisor.Season()
+-- A stale journal selection can repeat an entire dungeon under other names.
+-- Compare full pools without relying on order or sorting a borrowed table.
+-- Shared drops or identical spec subsets are legitimate.
+local function samePool(a, b)
+    local seen = {}
+    for _, id in ipairs(a) do seen[id] = true end
+    for _, id in ipairs(b) do
+        if not seen[id] then return false end
+        seen[id] = nil
+    end
+    return not next(seen)
+end
+
+function Advisor.InvalidDungeons(sd)
+    local pools = {}
+    for _, id in ipairs(sd.dungeonInstanceIDs) do
+        local dungeon = sd.dungeons[id]
+        local all = dungeon and dungeon.all
+        if all ~= nil then
+            if type(all) ~= "table" then return true end
+            for i = 1, #all do
+                if type(all[i]) ~= "number" or all[i] <= 0 then return true end
+            end
+            if #all > 1 then
+                for other, pool in pairs(pools) do
+                    if id ~= other and #pool == #all and samePool(all, pool) then return true end
+                end
+                pools[id] = all
+            end
+        end
+    end
+    return false
+end
+
+local function borrowedSeason()
     local db = _G.VoidCoreDB
     if type(db) ~= "table" then return nil, "请启用 VoidCore（虚空核心）" end
     local _, _, classID = UnitClass("player")
@@ -38,19 +93,31 @@ function Advisor.Season()
         or type(sd.instanceNames) ~= "table" then
         return nil, refresh
     end
-    local api = C_MythicPlus or {}
-    local season = currentNumber(api.GetCurrentSeason)
-    local display = currentNumber(api.GetCurrentUIDisplaySeason)
-    if (season and sd.season and season ~= sd.season)
-        or (display and sd.display and display ~= sd.display)
+    if not Advisor.MatchesSeason(sd)
         or (type(sd.cache) == "table" and sd.cache.class and sd.cache.class ~= classID) then
         return nil, "赛季缓存已过期，" .. refresh
     end
     return sd
 end
 
+-- Use the same read-only source for previews and roll probabilities. Never
+-- replace a player's saved scan or VoidCore tables with the recovery data.
+function Advisor.Season(unavailableMessage)
+    local saved, invalid
+    if NS.SeasonScan then saved, invalid = NS.SeasonScan.Saved() end
+    if saved then return saved end
+    local sd, reason = borrowedSeason()
+    local recovery = NS.RecoverSeasonTwo and Advisor.IsSeasonTwo()
+    if sd and not Advisor.InvalidDungeons(sd) then
+        if not (recovery and sd.incomplete and not next(sd.raids)) then return sd end
+    end
+    if recovery then return NS.RecoverSeasonTwo() end
+    if sd or invalid then return nil, "掉落数据异常，请在副本外点击「更新赛季装备」" end
+    return nil, unavailableMessage or reason
+end
+
 -- Use VoidCore's two keystone banks and three separate raid difficulties.
--- These are targeting hints. PTR journal entries do not certify reward ilvl.
+-- These are targeting hints. Journal entries do not certify reward ilvl.
 local modes = {
     dungeon = {
         hero = {{diff = 23, suffix = ":L", label = "10 层以下"}},
@@ -71,12 +138,14 @@ end
 
 local function collectTargets(items)
     local groups = {}
+    local season=Advisor.SeasonKey()
     for _, item in pairs(items or {}) do
         local kind = type(item) == "table" and item.kind
         local id, track = kind and item.sourceID, kind and item.track
         local target = kind and Advisor.TargetID(item)
         if kind == "tier" then kind = "raid" end
-        if modes[kind] and modes[kind][track] and type(id) == "number" and type(target) == "number" then
+        if modes[kind] and modes[kind][track] and type(id) == "number" and type(target) == "number"
+            and (not item.season or item.season==season) then
             local key = kind .. ":" .. id .. ":" .. track
             local group = groups[key]
             if not group then
@@ -87,9 +156,9 @@ local function collectTargets(items)
             -- or the separate Myth 9/6 version. Keep the full denominator
             -- of each source pool and only restrict which targets can hit.
             local required=true
-            if kind=="raid" and track=="myth" and item.rank and NS.Loot
-                and NS.Loot.IsMyth389 and NS.Loot.IsMyth389(target,id) then
-                required=item.rank==9 and 16 or 15
+            if kind=="raid" and track=="myth" and (item.dropLevel or
+                item.rank and NS.Loot and NS.Loot.IsDirectDrop and NS.Loot.IsDirectDrop(target,id)) then
+                required=(item.rank==9 or not item.rank and item.ilvl==item.dropLevel) and 16 or 15
             end
             local prior=group.wanted[target]
             group.wanted[target]=(prior and prior~=required) or required
@@ -148,9 +217,9 @@ local function evaluate(group, mode, spec, pool, claimed)
 end
 
 function Advisor.Rank(items, specID)
+    if type(_G.VoidCoreDB) ~= "table" then return {}, "请启用 VoidCore（虚空核心）" end
     local sd, reason = Advisor.Season()
     if not sd then return {}, reason end
-    sd=(NS.SeasonScan and NS.SeasonScan.Saved()) or sd
     local char = _G.VoidCoreCharDB
     if type(char) ~= "table" or type(char.obtained) ~= "table"
         or (char.ptrSeason and sd.season and char.ptrSeason ~= sd.season) then
@@ -187,7 +256,7 @@ function Advisor.Rank(items, specID)
         if source and source.bySpec then
             for _, mode in ipairs(modes[group.kind][group.track]) do
                 local pools = source.bySpec
-                if raid then pools = pools[mode.diff] end
+                if raid then pools = pools[mode.diff] or mode.diff==16 and pools[233] end
                 if pools then
                     local claimed = ownership(char.obtained, group, mode, specs)
                     for _, spec in ipairs(specs) do
