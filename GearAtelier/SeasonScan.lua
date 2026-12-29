@@ -56,7 +56,10 @@ function Scan.Saved()
     if cacheKey(sd)~=key then sd=type(history)=="table" and history[key] end
     if cacheKey(sd)~=key or sd.schema~=1 or not sd.live or not NS.Advisor.MatchesSeason(sd) then return end
     if type(sd.dungeons)=="table" and type(sd.dungeonInstanceIDs)=="table" and
-        type(sd.raids)=="table" and type(sd.instanceNames)=="table" then return sd end
+        type(sd.raids)=="table" and type(sd.instanceNames)=="table" then
+        if NS.Advisor.InvalidDungeons(sd) then return nil,true end
+        return sd
+    end
 end
 local function blocked()
     if InCombatLockdown() then return "请在脱战后更新" end
@@ -65,38 +68,91 @@ local function blocked()
     if job and job.key and identity()~=job.key then return "赛季或角色已变化，请重新更新" end
 end
 
--- Some builds don't expose the last selection via getters. Track user
--- selections as a fallback; never hold the journal across timer callbacks.
+-- Some builds expose only the selected game map. Hooks also let us yield
+-- ownership immediately if another addon or the player changes the page.
 local inside,lastInstance,lastBoss,lastClass,lastSpec
+local function freshness()
+    return EJ_IsLootListOutOfDate or (C_EncounterJournal and C_EncounterJournal.IsLootListOutOfDate)
+end
+local function canWait()
+    -- A client without the freshness API may still load asynchronously.
+    -- When hooks are available we can hold the page and yield on real navigation.
+    return freshness() or hooksecurefunc
+end
+local function currentInstance()
+    local id=get(EJ_GetCurrentInstance)
+    if positive(id) then return id end
+    if EJ_GetInstanceInfo and C_EncounterJournal.GetInstanceForGameMap then
+        local map=get(function() return select(10,EJ_GetInstanceInfo()) end)
+        if positive(map) then return get(C_EncounterJournal.GetInstanceForGameMap,map) end
+    end
+end
+local function changed()
+    if job then
+        job.restore=nil
+        job.filterClass,job.filterSpec=nil,nil
+    end
+end
 if hooksecurefunc then
     if EJ_SelectInstance then hooksecurefunc("EJ_SelectInstance",function(id)
-        if not inside then lastInstance,lastBoss=id,nil end
+        if not inside then changed();lastInstance,lastBoss=id,nil end
     end) end
     if EJ_SelectEncounter then hooksecurefunc("EJ_SelectEncounter",function(id)
-        if not inside then lastBoss=id end
+        if not inside then changed();lastBoss=id end
     end) end
     if EJ_SetLootFilter then hooksecurefunc("EJ_SetLootFilter",function(c,s)
-        if not inside then lastClass,lastSpec=c,s end
+        if not inside then
+            -- Reapplying the same filter doesn't change the page we own.
+            if job and job.restore and job.filterClass==c and job.filterSpec==(s or 0)
+                and not (EncounterJournal and EncounterJournal:IsShown()) then return end
+            changed();lastClass,lastSpec=c,s
+        end
     end) end
+    if EJ_SetDifficulty then hooksecurefunc("EJ_SetDifficulty",function() if not inside then changed() end end) end
+    if EJ_SelectTier then hooksecurefunc("EJ_SelectTier",function() if not inside then changed() end end) end
 end
-local function journal(fn,...)
+local function saveJournal()
     local ej=C_EncounterJournal
     local tier=get(EJ_GetCurrentTier)
-    local instance=get(EJ_GetCurrentInstance) or lastInstance or (EncounterJournal and EncounterJournal.instanceID)
+    local instance=currentInstance() or lastInstance or (EncounterJournal and EncounterJournal.instanceID)
     local boss=get(EJ_GetCurrentEncounter) or lastBoss or (EncounterJournal and EncounterJournal.encounterID)
     local diff=get(EJ_GetDifficulty)
     local class,spec=get(EJ_GetLootFilter)
     local slot=get(ej.GetSlotFilter)
+    return function()
+        if positive(tier) then get(EJ_SelectTier,tier) end
+        if positive(instance) then get(EJ_SelectInstance,instance) end
+        if positive(diff) then get(EJ_SetDifficulty,diff) end
+        if positive(instance) and positive(boss) then get(EJ_SelectEncounter,boss) end
+        if slot~=nil then get(ej.SetSlotFilter,slot) end
+        get(EJ_SetLootFilter,class or lastClass or 0,spec or lastSpec or 0)
+    end
+end
+local function release()
+    local restore=job and job.restore
+    if not restore then return end
+    job.restore=nil
+    job.filterClass,job.filterSpec=nil,nil
+    if EncounterJournal and EncounterJournal:IsShown() then return end
     inside=true
-    local ok,a,b=pcall(fn,...)
-    if positive(tier) then get(EJ_SelectTier,tier) end
-    if positive(instance) then get(EJ_SelectInstance,instance) end
-    if positive(diff) then get(EJ_SetDifficulty,diff) end
-    if positive(instance) and positive(boss) then get(EJ_SelectEncounter,boss) end
-    if slot~=nil then get(ej.SetSlotFilter,slot) end
-    get(EJ_SetLootFilter,class or lastClass or 0,spec or lastSpec or 0)
+    pcall(restore)
     inside=false
+end
+
+local waiting={}
+local function journal(fn,task)
+    local resumed=job.restore~=nil
+    if not resumed then job.restore=saveJournal() end
+    inside=true
+    local ok,a,b=pcall(fn,task,resumed)
+    inside=false
+    -- Keep a pending page through the confirming read, including on clients
+    -- that provide hooks but no freshness indicator.
+    local hold=ok and canWait() and task and
+        (b==waiting or (a and b and task.signature~=b))
+    if not hold then release() end
     if ok then return a,b end
+    if task then task.reason="指南接口读取失败" end
     return nil,"冒险指南读取失败"
 end
 
@@ -154,30 +210,53 @@ local function discover()
     end
     if knownSeason then
         for id in pairs(knownSeason.raids) do raids[id]=true end
-    elseif vc then
-        for id in pairs(vc.raidInstanceIDs or {}) do raidSource(id,(vc.instanceNames or {})[id]) end
-        for _,boss in pairs(vc.raids or {}) do
-            raidSource(boss.instanceID,(vc.instanceNames or {})[boss.instanceID])
+    end
+    -- A new raid can appear in the current class cache before the weekly
+    -- rewards page lists it. Confirm additions against the client's journal.
+    if vc and (type(vc.cache)~="table" or not vc.cache.class or vc.cache.class==job.class) then
+        local function cachedRaid(id)
+            local info=known[id]
+            if info and info.raid then raidSource(id,info.name)
+            elseif not knownSeason and not info then raidSource(id,(vc.instanceNames or {})[id]) end
         end
+        for id in pairs(vc.raidInstanceIDs or {}) do cachedRaid(id) end
+        for _,boss in pairs(vc.raids or {}) do cachedRaid(boss.instanceID) end
     end
     if not next(raids) then return nil,"当季团本列表未就绪" end
     local chosen={}
     if #maps>0 then
+        local seen={}
         for _,cmID in ipairs(maps) do
+            if not positive(cmID) or seen[cmID] then return nil,"钥石地图未就绪" end
+            seen[cmID]=true
             local name,_,_,_,_,map=get(cm.GetMapUIInfo,cmID)
             local expected=knownSeason and knownSeason.keys[cmID]
-            if knownSeason and (not expected or positive(map) and map~=expected) then
+            if expected and positive(map) and map~=expected then
                 return nil,"钥石地图与当前赛季不符"
             end
             if not positive(map) then map=expected end
             local id=positive(map) and (byMap[map] or get(C_EncounterJournal.GetInstanceForGameMap,map))
-            if not positive(id) then id=knownSeason and knownSeason.map[map] or byName[name] end
+            if expected then
+                local required=knownSeason.map[expected]
+                if positive(id) and id~=required then return nil,"钥石地图与当前赛季不符" end
+                id=required
+            elseif knownSeason then
+                -- A new key needs both a real map and an EJ mapping. Never
+                -- substitute an unknown key for a missing baseline dungeon.
+                if not positive(map) or knownSeason.map[map] or not positive(id) then
+                    return nil,"钥石地图与当前赛季不符"
+                end
+            elseif not positive(id) then id=byName[name] end
             if not positive(id) or chosen[id] or known[id] and known[id].raid then return nil,"钥石地图未就绪" end
-            chosen[id]=true
+            chosen[id]=map or true
         end
-        if knownSeason and #maps~=#sorted(knownSeason.map) then return nil,"钥石地图尚未加载完整" end
+        if knownSeason then
+            for cmID in pairs(knownSeason.keys) do
+                if not seen[cmID] then return nil,"钥石地图尚未加载完整" end
+            end
+        end
     elseif knownSeason then
-        for _,id in pairs(knownSeason.map) do chosen[id]=true end
+        for map,id in pairs(knownSeason.map) do chosen[id]=map end
     elseif vc and vc.dungeonInstanceIDs and #vc.dungeonInstanceIDs>0 then
         add(chosen,vc.dungeonInstanceIDs)
     else
@@ -189,7 +268,7 @@ local function discover()
     local list,names,encounters={},{},{}
     local function source(id,raid)
         local info=known[id] or {}
-        if not raid and knownSeason and positive(info.map) and knownSeason.map[info.map]~=id then return end
+        if not raid and positive(chosen[id]) and positive(info.map) and info.map~=chosen[id] then return end
         local name=info.name or get(EJ_GetInstanceInfo,id)
         if not name or name=="" then return end
         names[id]=name
@@ -219,7 +298,7 @@ local function discover()
                     list[#list+1]={id=id,tier=info.tier,diff=diff,boss=boss,flex=optional and diff==16}
                 end
             end
-            if count==0 or expected and count~=expected then return end
+            if count==0 or expected and count<expected then return end
         else
             list[#list+1]={id=id,tier=info.tier,diff=23}
         end
@@ -266,59 +345,172 @@ local function selectSource(task)
     return true
 end
 
-local function read(task)
-    if not selectSource(task) then return end
-    local known={}
+-- Compare only observations of the same item, source and difficulty.
+-- Keep a resolved exceptional drop over a generic or still-loading link.
+local function preferLink(id,source,kind,old,new)
+    if old==new or not old then return new end
+    if new and NS.Loot.VerifiedDirectLink(id,source,new,kind) then return new end
+    local verified,_,status=NS.Loot.VerifiedDirectLink(id,source,old,kind)
+    if verified or status=="loading" and new and new:find(":1:3524:",1,true)
+        and not old:find(":1:3524:",1,true) then return old end
+    return new
+end
+
+local function setFilter(class,spec)
+    job.filterClass,job.filterSpec=class,spec
+    EJ_SetLootFilter(class,spec)
+end
+
+-- There are two complete reads. Remember the furthest *confirmed* step
+-- within them. Repeating the same step never buys unlimited retry time.
+local function advanced(task,stage)
+    if task.signature then stage=stage+#job.specs+1 end
+    if stage>(task.progress or 0) then
+        task.progress,task.stalled=stage,0
+    end
+end
+local function read(task,resumed)
+    task.reason="等待副本页面"
+    task.filter=nil
+    if not resumed then
+        task.pass=nil
+        if not selectSource(task) then task.reason="难度切换未完成";return end
+        -- Kick off the asynchronous list request. Leave a newly selected
+        -- instance in place for a tick instead of immediately undoing it.
+        if canWait() and not task.primed then
+            setFilter(0,0)
+            EJ_GetNumLoot()
+            task.primed=true
+            return nil,waiting
+        end
+    end
+    local current=currentInstance()
+    if positive(current) and current~=task.id then return nil,waiting end
+    local diff=get(EJ_GetDifficulty)
+    if diff~=task.diff and not (task.flex and diff==233) then task.reason="难度已切换";return end
+    -- A successful switch can still expose the previous instance's rows.
+    -- Retry those reads, then let the existing per-boss fallback take over.
+    local encounters
+    if not task.boss then
+        for i=1,60 do
+            local name,_,boss,_,_,parent=EJ_GetEncounterInfoByIndex(i,task.id)
+            if not name then break end
+            if not positive(boss) or positive(parent) and parent~=task.id then
+                task.reason="首领列表尚未切换"
+                return nil,waiting
+            end
+            encounters=encounters or {}
+            encounters[boss]=true
+        end
+    end
+    -- A spec filter can finish loading after the unfiltered list. Resume
+    -- that filter instead of restarting the whole sequence on every tick.
+    local pass=task.pass or {known={},bySpec={}}
+    task.pass=pass
+    local known,owners=pass.known,{}
     task.links=task.links or {}
     local function pool(class,spec)
-        EJ_SetLootFilter(class,spec)
+        task.filter=spec
+        task.reason="等待筛选结果"
+        local c,s=get(EJ_GetLootFilter)
+        if job.filterClass~=class or job.filterSpec~=spec then
+            -- Poll a requested filter without submitting it over and over
+            -- when the readback still describes the previous spec.
+            if c~=class or (s or 0)~=spec then setFilter(class,spec)
+            else job.filterClass,job.filterSpec=class,spec end
+        end
         local n=EJ_GetNumLoot()
-        if not n or (class==0 and n==0 and not task.parts) then return end
+        c,s=get(EJ_GetLootFilter)
+        if c and (c~=class or (s or 0)~=spec) then return end
+        -- Zero matching items for a spec is valid. An unfiltered empty
+        -- encounter is not proof that this boss has no loot.
+        if not n then task.reason="掉落列表未加载";return end
+        if class==0 then pass.empty=nil end
+        if class==0 and n==0 then
+            task.reason="掉落列表为空"
+            if not (task.parts and task.parts.prior and task.tries>=4) then return end
+            -- Some encounters really have no table. Only allow this case
+            -- if the finished merge can be checked against this build.
+            pass.empty=true
+        end
         local result={}
         for i=1,n do
             local row=C_EncounterJournal.GetLootInfoByIndex(i)
             local id=row and row.itemID
-            if not positive(id) or task.boss and positive(row.encounterID) and row.encounterID~=task.boss then return end
+            if not positive(id) then task.reason="等待掉落详情";return end
+            local boss=row.encounterID
+            if positive(boss) and ((task.boss and boss~=task.boss) or (encounters and not encounters[boss])) then
+                task.reason="掉落属于其他首领"
+                return
+            end
+            if positive(boss) and not owners[boss] then
+                local _,_,_,_,_,parent=get(EJ_GetEncounterInfo,boss)
+                if positive(parent) and parent~=task.id then task.reason="掉落属于其他副本";return end
+                owners[boss]=true
+            end
             if class==0 then known[id]=wearable(id,task.diff~=23) end
-            if known[id]==nil then return end
+            if known[id]==nil then task.reason=class==0 and "物品信息未加载" or "筛选结果与总表不符";return end
             if known[id] then
                 result[id]=true
                 local link=row.link
                 if not (issecretvalue and issecretvalue(link)) and type(link)=="string"
-                    and tonumber(link:match("item:(%d+)"))==id then task.links[id]=link end
+                    and tonumber(link:match("item:(%d+)"))==id and link~=task.links[id] then
+                    -- A later spec pass can return the generic journal link.
+                    if task.diff==16 or task.diff==23 then
+                        local raid=task.diff==16
+                        link=preferLink(id,raid and task.boss or task.id,raid and "raid" or "dungeon",task.links[id],link)
+                    end
+                    task.links[id]=link
+                end
             end
         end
+        if get(freshness())==true then task.reason="掉落列表仍在加载";return end
         return sorted(result)
     end
-    local all=pool(0,0)
-    if not all or #all==0 and not task.parts then return end
-    local parts,bySpec,matched={table.concat(all,",")},{},0
-    for _,spec in ipairs(job.specs) do
-        local ids=pool(job.class,spec.id)
-        if not ids then return end
+    local all=pass.all or pool(0,0)
+    if not all then return nil,waiting end
+    if #all==0 and not task.parts then task.reason="未取得可用装备";return nil,waiting end
+    pass.all=all
+    if task.diff==23 and not task.boss then task.observed=all end
+    advanced(task,1)
+    local parts,bySpec,matched={table.concat(all,",")},pass.bySpec,0
+    for index,spec in ipairs(job.specs) do
+        local ids=bySpec[spec.id] or pool(job.class,spec.id)
+        if not ids then return nil,waiting end
+        advanced(task,index+1)
         matched=matched+#ids
         bySpec[spec.id]=ids
         parts[#parts+1]=table.concat(ids,",")
     end
-    if matched==0 and not task.boss then return end
+    task.pass=nil
+    if matched==0 and not task.boss then task.reason="所有专精均未读到装备";return nil,waiting end
     local links={}
     for _,id in ipairs(all) do
         if task.links[id] then links[id]=task.links[id]
         elseif not job.rotation and task.tries<3 then return end
     end
-    return {all=all,bySpec=bySpec,links=links},table.concat(parts,"/")
+    return {all=all,bySpec=bySpec,links=links,empty=pass.empty},table.concat(parts,"/")
 end
 
 local function splitDungeon(task)
     if not selectSource(task) then return end
-    local tasks,parts={},{}
+    local tasks,parts={},{expected=task.observed}
+    local saved=Scan.Saved()
+    if saved and saved.build==job.data.build then parts.prior=saved.dungeons[task.id] end
     for i=1,60 do
         local name,_,id,_,_,parent=EJ_GetEncounterInfoByIndex(i,task.id)
         if not name then break end
         if not positive(id) or positive(parent) and parent~=task.id then return end
-        tasks[#tasks+1]={id=task.id,tier=task.tier,diff=23,boss=id,parts=parts}
+        tasks[#tasks+1]={id=task.id,tier=task.tier,diff=23,boss=id,bossName=name,parts=parts}
     end
-    if #tasks>0 then return tasks end
+    if #tasks>0 then parts.remaining=#tasks;return tasks end
+end
+
+local function covered(list,set)
+    for _,id in ipairs(list or {}) do
+        if not set[id] then return false end
+    end
+    return true
 end
 
 local function accept(task,pool)
@@ -327,16 +519,35 @@ local function accept(task,pool)
     if task.diff==23 then
         if not task.parts then data.dungeons[id]=pool;return end
         local bucket=task.parts
+        if pool.empty then bucket.emptyBoss=bucket.emptyBoss or task.bossName end
         bucket.all=bucket.all or {}
         add(bucket.all,pool.all)
+        bucket.remaining=bucket.remaining-1
         bucket.links=bucket.links or {}
-        for item,link in pairs(pool.links) do bucket.links[item]=link end
-        local merged={all=sorted(bucket.all),bySpec={},links=bucket.links}
+        for item,link in pairs(pool.links) do
+            bucket.links[item]=preferLink(item,id,"dungeon",bucket.links[item],link)
+        end
         for spec,list in pairs(pool.bySpec) do
             bucket[spec]=bucket[spec] or {}
             add(bucket[spec],list)
-            merged.bySpec[spec]=sorted(bucket[spec])
         end
+        if bucket.remaining~=0 then return end
+        if not covered(bucket.expected,bucket.all) then
+            return data.instanceNames[id].." · 首领掉落与副本总表不符，未保存"
+        end
+        if bucket.emptyBoss then
+            local prior=bucket.prior
+            local complete=prior and covered(prior.all,bucket.all)
+            for _,spec in ipairs(job.specs) do
+                complete=complete and prior.bySpec and prior.bySpec[spec.id]
+                    and covered(prior.bySpec[spec.id],bucket[spec.id])
+            end
+            if not complete then
+                return data.instanceNames[id].." · "..bucket.emptyBoss.." · 首领掉落为空，未保存"
+            end
+        end
+        local merged={all=sorted(bucket.all),bySpec={},links=bucket.links}
+        for _,spec in ipairs(job.specs) do merged.bySpec[spec.id]=sorted(bucket[spec.id]) end
         data.dungeons[id]=merged
     else
         local r=data.raids[task.boss] or {instanceID=id,bySpec={},linksByDiff={}}
@@ -348,16 +559,27 @@ local function accept(task,pool)
     end
 end
 
+local function keepDrops(items,id,kind,prior,links)
+    if not prior or not links then return end
+    for _,item in ipairs(items or {}) do
+        links[item]=preferLink(item,id,kind,prior[item],links[item])
+    end
+end
+
 local function publish()
     local sd=job.data
     local current,profile=identity()
     if cacheKey(sd)~=current or not NS.Advisor.MatchesSeason(sd) then return end
+    if NS.Advisor.InvalidDungeons(sd) then return nil,"多个地下城返回相同掉落，已保留原数据" end
     sd.display=sd.display or profile.display
     local old=Scan.Saved()
     local found={}
     for _,id in ipairs(sd.dungeonInstanceIDs) do
         local d=sd.dungeons[id]
-        if not d or #d.all==0 then return end
+        if not d or #d.all==0 then return nil,(sd.instanceNames[id] or "地下城").." · 首领掉落不完整，未保存" end
+        if old and old.build==sd.build and old.dungeons[id] then
+            keepDrops(d.all,id,"dungeon",old.dungeons[id].links,d.links)
+        end
         local any=false
         for _,pool in pairs(d.bySpec) do if #pool>0 then any=true end end
         if not any then return end
@@ -373,6 +595,12 @@ local function publish()
         if old and old.raids[id] then
             for _,diff in ipairs({14,15,16}) do
                 if old.raids[id][diff] and not boss[diff] then return end
+            end
+            -- Reuse a verified link only for a still-present Mythic drop
+            -- of the same encounter and build. Never bring back a removed ID.
+            local previous=old.raids[id].linksByDiff
+            if previous and old.build==sd.build and old.raids[id].instanceID==boss.instanceID then
+                keepDrops(boss[16],id,"raid",previous[16],boss.linksByDiff[16])
             end
         end
         bosses=bosses+1
@@ -417,11 +645,28 @@ local function notify()
     if Scan.OnChange then Scan.OnChange(job) end
 end
 local function finish(message,success)
+    release()
     job=nil
     Scan.lastMessage=message
+    if success then Scan.lastFailure=nil
+    elseif message~="已取消更新" then Scan.lastFailure=message end
     notify()
     NS.Refresh()
     NS.Notify(message,success and "mint" or "red")
+end
+local function failedSource(task)
+    local name=job.data.instanceNames[task.id] or "副本"
+    local boss=task.bossName or job.data.raidEncounterCacheNames[task.boss]
+    if boss then name=name.." · "..boss end
+    local filter
+    if task.filter==0 then filter="全部掉落"
+    elseif task.filter then
+        for _,spec in ipairs(job.specs) do
+            if spec.id==task.filter then filter=spec.name or tostring(spec.id);break end
+        end
+    end
+    local detail=task.reason or "掉落未稳定"
+    return name.." · "..(filter and filter.." · " or "")..detail.."，未保存"
 end
 local function step()
     local reason=blocked()
@@ -438,29 +683,43 @@ local function step()
     end
     local task=job.tasks[job.index]
     if not task then
-        local message=publish()
-        finish(message or "掉落数据不完整，未保存",message~=nil)
+        local message,why=publish()
+        finish(message or why or "掉落数据不完整，未保存",message~=nil)
         return
     end
     task.tries=(task.tries or 0)+1
+    task.stalled=(task.stalled or 0)+1
+    local retry=canWait() and 12 or 6
+    local limit=canWait() and 24 or 10
     local result,key=journal(read,task)
     if result and task.signature==key then
-        accept(task,result)
-    elseif task.diff==23 and not task.boss and task.tries==6 then
+        local problem=accept(task,result)
+        if problem then finish(problem);return end
+    elseif not result and task.diff==23 and not task.boss and not task.signature
+        and task.stalled==retry then
+        -- Split only a genuinely stalled first read. Never throw away a
+        -- complete dungeon pass while its spec filters are being confirmed.
+        release()
         local parts=journal(splitDungeon,task)
         if parts then
             for i,part in ipairs(parts) do table.insert(job.tasks,job.index+i,part) end
         else return .2 end
-    elseif task.tries<10 then
-        task.signature=result and key or nil
+    elseif task.stalled<limit and task.tries<limit*(#job.specs+2) then
+        if result then
+            task.signature=key
+            task.reason="两次掉落列表不一致"
+        elseif key~=waiting or not job.restore then
+            task.signature=nil
+        end
+        if task.stalled==retry and not task.signature then release() end
         return task.tries==1 and .08 or .20
     else
+        release()
         -- Shared encounter loot can still be previewed from 15. Never
         -- fabricate a Mythic bank or discard a previously scanned one.
         local old=Scan.Saved()
         if not task.flex or (old and old.raids[task.boss] and old.raids[task.boss][16]) then
-            local name=job.data.raidEncounterCacheNames[task.boss] or job.data.instanceNames[task.id]
-            finish((name or "副本").." · 未读到完整掉落，未保存");return
+            finish(failedSource(task));return
         end
         job.data.flexFallback=true
     end
@@ -480,6 +739,10 @@ function Scan.Toggle()
     if job then finish("已取消更新");return end
     local reason=blocked()
     if reason then NS.Notify(reason,"red");return end
+    if not EncounterJournal then
+        if EncounterJournal_LoadUI then get(EncounterJournal_LoadUI)
+        elseif C_AddOns then get(C_AddOns.LoadAddOn,"Blizzard_EncounterJournal") end
+    end
     if not (C_EncounterJournal and C_EncounterJournal.GetLootInfoByIndex and EJ_GetNumLoot
         and EJ_SelectInstance and EJ_SetDifficulty and EJ_SetLootFilter and EJ_GetDifficulty) then
         NS.Notify("冒险指南暂不可用","red");return

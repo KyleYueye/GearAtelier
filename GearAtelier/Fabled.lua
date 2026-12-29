@@ -36,7 +36,7 @@ function F.Count(items)
     end
     return n
 end
-local function build(piece,armor,spec,ringSlot)
+local function build(piece,armor,spec,ringSlot,ctx)
     local slot,id,group=unpack(piece)
     local t=traits[group]
     local _,_,_,loc,icon,_,sub=C_Item.GetItemInfoInstant(id)
@@ -44,6 +44,8 @@ local function build(piece,armor,spec,ringSlot)
     if not name or not loc then return nil,"loading" end
     if group==4 then slot=ringSlot end
     if not Loot.Fits(loc,slot,spec) or (group<=2 and sub and sub~=armor) then return nil,"mismatch" end
+    local ok=NS.Equipment.Check({itemID=id},slot,spec,ctx)
+    if not ok then return nil,ok==nil and "loading" or "unavailable" end
     -- Catalyst context 196. 13955 sets scaling config 480, 14052 marks
     -- Fabled. These pieces have neither a Hero nor a Myth upgrade track.
     local marked=slot==1 or slot==6
@@ -61,9 +63,10 @@ function F.List(spec,ringSlot)
     local pieces=groups[armor]
     local rows={}
     if not pieces or not NS.Advisor.IsSeasonThree() then return rows end
+    local ctx=NS.Equipment.Context(spec)
     local waiting=false
     for _,part in ipairs({pieces[1],pieces[2],shared[1],shared[2]}) do
-        local item,reason=build(part,armor,spec,ringSlot==12 and 12 or 11)
+        local item,reason=build(part,armor,spec,ringSlot==12 and 12 or 11,ctx)
         if item then rows[#rows+1]=item
         elseif reason=="loading" then
             Loot.Request(part[2])

@@ -41,7 +41,7 @@ local function buildEffects(f,panel,ui,reset)
         local recipe=target and C.recipes[target.itemID]
         local options=recipe and E.groups[recipe.effectSlot]
         if not options then dismiss();return end
-        local p=NS.Plans.Current()
+        local p=f.checked or NS.Plans.Current()
         overlay.recipeID=target.itemID
         local height=10+(#options+1)*31
         popup:ClearAllPoints()
@@ -249,7 +249,7 @@ function NS.BuildCraftPanel(f,reset)
             note:SetText(recipe and (recipe.fixed or "固定效果") or "")
         end
         local same=item and current and current.link==item.link
-        local reason=item and not same and E.Conflict(NS.Plans.Current(),f.slot,item)
+        local reason=item and not same and E.Conflict(f.checked or NS.Plans.Current(),f.slot,item)
         local allowed=item~=nil and not same and not reason
         use:SetEnabled(allowed)
         use:Paint(allowed)

@@ -119,43 +119,13 @@ C.Conflict=NS.Embellishments.Conflict
 C.Occupied=NS.Embellishments.Occupied
 C.EmbellishmentName=NS.Embellishments.Name
 
-local armor={"plate","plate","mail","leather","cloth","plate","mail","cloth","cloth","leather","leather","leather","mail"}
-local armorKind={plate=true,mail=true,leather=true,cloth=true}
--- Fallback weapon proficiencies for an empty client item-spec cache.
-local uses={
-    dagger={1,3,4,5,7,8,9,11,13}, sword={1,2,3,4,6,8,9,10,12,13},
-    axe={1,2,3,4,6,7,10,12,13}, mace={1,2,4,5,6,7,10,11,13},
-    axe2h={1,2,3,6,7,13}, mace2h={1,2,6,7,11,13}, sword2h={1,2,3,6,13},
-    polearm={1,2,3,6,10,11}, staff={1,3,5,7,8,9,10,11,13},
-    fist={1,3,4,7,10,11,12,13}, warglaive={12}, wand={5,8,9},
-    shield={1,2,7}, gun={3}, bow={3},
-}
 local function contains(t,n)
     for _,v in ipairs(t) do if v==n then return true end end
     return false
 end
-local function primary(spec)
-    local api=C_SpecializationInfo or {}
-    local count=api.GetNumSpecializations or GetNumSpecializations
-    local info=api.GetSpecializationInfo or GetSpecializationInfo
-    if not count or not info then return end
-    for i=1,count() do
-        local id,_,_,_,_,stat=info(i)
-        if id==spec then return stat end
-    end
-end
-local function eligible(r,slot,class,stat)
-    if r.slot~=slot and not (slot==12 and r.slot==11 or slot==14 and r.slot==13 or slot==17 and r.slot==16) then return false end
-    if armorKind[r.kind] then return armor[class]==r.kind end
-    if r.primary and stat and not r.primary:find(tostring(stat),1,true) then return false end
-    if uses[r.kind] and not contains(uses[r.kind],class) then return false end
-    return true
-end
-local function forSpec(id,r,spec)
-    if r.slot<16 or not C_Item.GetItemSpecInfo then return true end
-    local ok,list=pcall(C_Item.GetItemSpecInfo,id)
-    if ok and plain(list) and type(list)=="table" and #list>0 then return contains(list,spec) end
-    return true
+local function candidate(r,slot)
+    return r.slot==slot or (slot==12 and r.slot==11) or (slot==14 and r.slot==13)
+        or (slot==17 and r.slot==16)
 end
 
 -- Currency reagent IDs carry the high bit in item strings. The modifier
@@ -207,13 +177,15 @@ local function verified(link,target,opt)
     end
     return "ok"
 end
-local function build(id,r,slot,spec,settings,data)
+local function build(id,r,slot,spec,settings,data,ctx)
     local _,_,_,loc,icon=C_Item.GetItemInfoInstant(id)
     if not loc then return nil,"loading" end
-    if not Loot.Fits(loc,slot,spec) then return end
+    local ok=NS.Equipment.Check({itemID=id},slot,spec,ctx)
+    if ok==nil then return nil,"loading" end
+    if not ok then return end
     local name,_,quality=C_Item.GetItemInfo(id)
     if not name then return nil,"loading" end
-    if quality~=4 or not forSpec(id,r,spec) then return end
+    if quality~=4 then return end
     local pick=settings[r.mode]
     local opt=C[r.mode] and C[r.mode][pick]
     local effect=NS.Embellishments.Select(r,settings.effects and settings.effects[id])
@@ -239,13 +211,12 @@ function C.List(slot,spec,settings)
     local rows={}
     local data=season()
     if not data then return rows,unavailable end
-    local _,_,class=UnitClass("player")
-    if not plain(class) or not armor[class] then return rows,"等待职业数据" end
-    local stat=primary(spec)
+    local ctx=NS.Equipment.Context(spec)
+    if not ctx.class then return rows,"等待职业数据" end
     local loading,mismatch=false,nil
     for id,r in pairs(C.recipes) do
-        if eligible(r,slot,class,stat) then
-            local row,why=build(id,r,slot,spec,settings,data)
+        if candidate(r,slot) then
+            local row,why=build(id,r,slot,spec,settings,data,ctx)
             if row then rows[#rows+1]=row
             elseif why=="loading" then
                 loading=true

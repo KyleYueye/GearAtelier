@@ -112,8 +112,8 @@ local function extract(link, specID, primary)
 end
 
 -- Show the candidate's own stats before committing it to the plan.
-function Stats.ItemValues(item)
-    local specID,primary=specialization(item.specID)
+function Stats.ItemValues(item, spec)
+    local specID,primary=specialization(spec or item.specID)
     if not primaryKeys[primary] or not specID or not item.link then return end
     return extract(item.link,specID,primary),primaryNames[primary]
 end
@@ -500,18 +500,18 @@ function Stats.Calculate(items,specID)
         rows.time=ref.time
         local stamp=ref.time and date and date("%m/%d %H:%M",ref.time)
         rows.note="按该专精"..(stamp and " "..stamp or " 上次").." 的实装记录估算"
-        rows.detail="与上次实际使用该专精时的面板和装备比较，保留记录时的天赋与增益。切到该专精后自动更新。"
+        rows.detail="以该专精上次的角色面板为基础，计入当时生效的合剂、附魔和宝石加成。切到该专精后自动更新。"
     elseif changed then
         rows.mode="estimate"
         rows.note="按当前天赋与实装估算"
-        rows.detail="以当前面板为起点，保留已生效的基础属性、天赋与增益。主属性和耐力按各自的换装倍率估算，缺少可靠数据时按装备差值计算。"
+        rows.detail="以角色当前面板为基础，计入已生效的合剂、附魔和宝石加成。主属性和耐力按换装倍率估算，缺少可靠数据时按装备差值计算。"
     else
         rows.mode="live"
         rows.note="当前实装 · 含生效中的天赋与增益"
-        rows.detail="直接读取角色面板。鼠标移到属性行可查看基础数值、装备和百分比。"
+        rows.detail="直接读取角色当前面板，已计入生效中的合剂、附魔和宝石加成。鼠标移到属性行可查看具体数值。"
     end
     if rows.mode=="estimate" or rows.mode=="snapshot" then
-        rows.detail=rows.detail.." 套装、宝石、附魔、触发和条件加成的变化未单独重算。"
+        rows.detail=rows.detail.." 模拟换装时，附魔、宝石、套装和触发效果的变化不单独重算。"
     end
     return rows
 end

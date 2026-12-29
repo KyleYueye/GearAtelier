@@ -59,9 +59,13 @@ local seasons = {
 }
 local slots = {1,3,5,10,7,6,9,8,15}
 local offsets = {[1]=0, [3]=-2, [5]=3, [10]=1, [7]=-1, [6]=-3, [9]=-4, [8]=2, [15]=-5}
+Tier.owner={}
 for _,season in pairs(seasons) do
-    for _,set in pairs(season.sets) do
-        for slot,offset in pairs(offsets) do set[slot]=set.helm+offset end
+    for class,set in pairs(season.sets) do
+        for slot,offset in pairs(offsets) do
+            set[slot]=set.helm+offset
+            Tier.owner[set[slot]]=class
+        end
     end
 end
 
@@ -106,7 +110,7 @@ function Tier.Name()
     return (UnitClass("player") or "").."职业套装"
 end
 
-local function piece(set, slot, spec, track, rank, season, sd, ilvl)
+local function piece(set, slot, spec, track, rank, season, sd, ilvl, ctx)
     local id, drop = set[slot], season.drops[slot]
     local _, _, _, loc, icon, _, armor = C_Item.GetItemInfoInstant(id)
     local info = {C_Item.GetItemInfo(id)}
@@ -117,6 +121,8 @@ local function piece(set, slot, spec, track, rank, season, sd, ilvl)
         or (info[16] and info[16] ~= 0 and (not drop or info[16] ~= set.id)) then
         return nil, "mismatch"
     end
+    local ok=NS.Equipment.Check({itemID=id},slot,spec,ctx)
+    if not ok then return nil, ok==nil and "loading" or "unavailable" end
     local link, reason = Loot.Preview(id, loc, "tier", spec, track, rank)
     if not link then return nil, reason end
     local row = {
@@ -144,15 +150,16 @@ function Tier.List(spec, track, rank)
     if not levels or not levels[rank] or rank > 6 then
         return rows, "请选择英雄或神话等级"
     end
+    local ctx=NS.Equipment.Context(spec)
     local loading, mismatch = false, false
     for _, slot in ipairs(slots) do
-        local row, reason = piece(set, slot, spec, track, rank, season, sd, levels[rank])
+        local row, reason = piece(set, slot, spec, track, rank, season, sd, levels[rank], ctx)
         if row then
             rows[#rows+1] = row
         elseif reason == "loading" then
             Loot.Request(set[slot])
             loading = true
-        else
+        elseif reason ~= "unavailable" then
             mismatch = true
         end
     end

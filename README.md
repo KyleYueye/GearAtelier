@@ -4,9 +4,9 @@
   <p>《魔兽世界》配装助手</p>
   <p>试一套装备，看属性会怎么变，再决定把虚空核心用在哪个首领上。</p>
   <p>
-    <a href="https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.2-retail/GearAtelier-0.7.2-Retail-12.1.7.zip"><strong>下载正式服 12.1.7</strong></a>
+    <a href="https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.3-retail/GearAtelier-0.7.3-Retail-12.1.7.zip"><strong>下载正式服 12.1.7</strong></a>
     &nbsp; · &nbsp;
-    <a href="https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.2-ptr/GearAtelier-0.7.2-PTR-12.2.zip"><strong>下载测试服 12.2 PTR</strong></a>
+    <a href="https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.3-ptr/GearAtelier-0.7.3-PTR-12.2.zip"><strong>下载测试服 12.2 PTR</strong></a>
   </p>
   <p><a href="#安装">安装</a>　·　<a href="#第一次配装">第一次配装</a>　·　<a href="https://github.com/KyleYueye/GearAtelier/releases">更新记录</a>　·　<a href="https://github.com/KyleYueye/GearAtelier/issues/new/choose">反馈问题</a></p>
 </div>
@@ -15,10 +15,10 @@
 
 ## 安装
 
-| 你在玩哪个客户端？ | 下载 0.7.2 | 将 ZIP 里的 `GearAtelier` 文件夹放到 |
+| 你在玩哪个客户端？ | 下载 0.7.3 | 将 ZIP 里的 `GearAtelier` 文件夹放到 |
 | --- | --- | --- |
-| 正式服 12.1.7 | [正式版 ZIP](https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.2-retail/GearAtelier-0.7.2-Retail-12.1.7.zip) | `_retail_/Interface/AddOns/` |
-| 测试服 12.2 PTR | [预发布版 ZIP](https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.2-ptr/GearAtelier-0.7.2-PTR-12.2.zip) | `_xptr_/Interface/AddOns/` |
+| 正式服 12.1.7 | [正式版 ZIP](https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.3-retail/GearAtelier-0.7.3-Retail-12.1.7.zip) | `_retail_/Interface/AddOns/` |
+| 测试服 12.2 PTR | [预发布版 ZIP](https://github.com/KyleYueye/GearAtelier/releases/download/v0.7.3-ptr/GearAtelier-0.7.3-PTR-12.2.zip) | `_xptr_/Interface/AddOns/` |
 
 退出游戏后安装，每个客户端只装一个版本。启动游戏，在插件列表启用 **星盘 · 配装助手**。输入 **`/ga`** 或左键点击小地图上的星盘即可打开，拖动图标可调整位置。
 
@@ -26,12 +26,18 @@
 
 ## 第一次配装
 
-1. **读取本季掉落。** 在副本外脱战并关闭冒险指南，点击右上角的「更新赛季装备」。再次点击可以取消，未完成的扫描会保留上一次成功的结果。
+1. **读取本季掉落。** 在副本外脱战并关闭冒险指南，输入 **`/ga refresh`**，或点击右上角的「更新赛季装备」。插件会自动读取副本和首领，无需逐个打开。再次点击按钮可以取消。扫描未完成时会保留上一次成功的结果，悬停按钮可查看原因。
 2. **留一套做对照。** 首次打开时会读取身上装备。点击顶部的「复制方案」，给新方案起个名字，例如「暗影 · 四件套」，再选择方案专精。
 3. **试换一件装备。** 左键点击角色旁的部位，在左侧选背包、地下城、团本或制造。选择装等后点击物品，右侧会显示属性变化。右键点击部位可恢复身上那件装备。
 4. **看整套效果。** 从模型下方进入「职业套装」，五条进度标记对应五个套装部位。腰带、手腕、鞋和披风也能选择，只有套装部位计入两件套和四件套。
 
 方案会自动保存。预览不会穿戴装备、消耗材料或使用虚空核心。「导入身上装备」会替换当前方案中的装备，想保留原方案时请先复制。
+
+## 选装与装等
+
+- 按方案专精筛选装备。切换方案专精时会移除明确不兼容的装备，可以撤销。尚未读到完整信息的装备会先保留。
+- 地下城和团本装备可比较英雄、神话升级路线。若冒险指南给出的直掉装等高于常规上限，同一件装备会多一个直掉装等选项。第 2 赛季的 344 和第 3 赛季的 389 都属于这种情况。
+- 属性预览以角色当前属性为基础，包含生效中的合剂、附魔和宝石加成。使用其他专精的记录时，按记录当时的状态估算。没有记录时只显示装备合计。
 
 ## 配装时常用的功能
 
@@ -45,8 +51,8 @@
 
 ## 两个客户端有什么区别
 
-- [正式服 12.1.7](https://github.com/KyleYueye/GearAtelier/releases/tag/v0.7.2-retail) 支持第 2 赛季装备和适用部位的晋升毒液石预览。换季后可重新扫描，缓存按赛季分开。第 2、3 赛季有专用装等、套装及制造数据。后续赛季若尚未适配升级表，可先查看冒险指南掉落，缺少链接的装备仅供浏览。
-- [测试服 12.2 PTR](https://github.com/KyleYueye/GearAtelier/releases/tag/v0.7.2-ptr) 面向第 3 赛季，提供异闻装备和特殊团本装备的 380、389 两种预览。扫描范围限第 3 赛季，掉落和数值可能随测试服更新变化。
+- [正式服 12.1.7](https://github.com/KyleYueye/GearAtelier/releases/tag/v0.7.3-retail) 支持第 2 赛季装备和适用部位的晋升毒液石预览。换季后可重新扫描，缓存按赛季分开。第 2、3 赛季有专用装等、套装及制造数据。后续赛季若尚未适配升级表，可先查看冒险指南掉落，缺少链接的装备仅供浏览。
+- [测试服 12.2 PTR](https://github.com/KyleYueye/GearAtelier/releases/tag/v0.7.3-ptr) 面向第 3 赛季，提供异闻装备和特殊团本装备的 380、389 两种预览。掉落和数值可能随测试服更新变化。
 
 ## 常见问题
 

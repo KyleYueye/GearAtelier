@@ -3,14 +3,16 @@
 ## Title-zhCN: |cffE5CA92星盘|r · 配装助手
 ## Notes: Plan equipment, compare stats, and rank VoidCore targets. /ga
 ## Notes-zhCN: 预览配装、比较属性、规划虚空核心。输入 /ga 打开。
-## Version: 0.7.2-Retail
+## Version: 0.7.3-Retail
 ## Category-zhCN: 装备
 ## IconTexture: Interface\AddOns\GearAtelier\Art\Seal
 ## SavedVariablesPerCharacter: GearAtelierDB
 ## OptionalDeps: VoidCore
 
 CoreAdvisor.lua
+SeasonTwo.lua
 Loot.lua
+Equipment.lua
 Tier.lua
 Fabled.lua
 RecipeData.lua

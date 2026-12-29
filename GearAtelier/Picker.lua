@@ -13,8 +13,14 @@ local function includes(item,search)
     return text:lower():find(search,1,true)~=nil
 end
 
+local function directTab(item)
+    if Loot.IsDirectItem(item) then return item.kind=="dungeon" and "dungeon" or "raid" end
+end
+
 local function details(item)
-    if item.kind=="raid" and item.track=="myth" and Loot.IsDirectDrop(item.itemID,item.sourceID) then
+    if item.journalOnly and item.dropLevel then return "超出升级上限  ·  "..item.source end
+    if item.dropLevel and Loot.IsDirectItem(item) then return "史诗掉落  ·  "..item.source end
+    if item.kind=="raid" and item.track=="myth" and (item.dropLevel or Loot.IsDirectDrop(item.itemID,item.sourceID)) then
         return (item.rank==9 and "史诗掉落" or "英雄额外拾取").."  ·  "..item.source
     end
     if item.kind=="tier" or item.kind=="fabled" then return P.names[item.slot].."  ·  "..item.source end
@@ -25,7 +31,8 @@ local function details(item)
     return item.source
 end
 
-local function setSlot(slot,item)
+local function setSlot(slot,item,why)
+    if not item and why then NS.Notify(why,"red");return end
     local ok,reason=P.Set(slot,item)
     if not ok then NS.Notify(reason,"red"); return end
     NS.Refresh(true)
@@ -72,7 +79,7 @@ function NS.BuildPicker(root)
     for i,tab in ipairs(tabs) do
         local kind = tab[1]
         buttons[kind]=W.Button(f,12+(i-1)*75,43,72,28,tab[2],function()
-            f.tab,f.slotTab,f.onlyDirect=kind,kind,false
+            f.tab,f.slotTab=kind,kind
             if kind=="craft" then forge:Open(P.Current().items[f.slot]) end
             f.reveal=true
             f.search:SetText("")
@@ -88,16 +95,13 @@ function NS.BuildPicker(root)
     for i,track in ipairs({"hero","myth"}) do
         local key=track
         buttons[key]=W.Button(f,12+(i-1)*74,79,71,28,track=="hero" and "英雄" or "神话",function()
-            f.track,f.onlyDirect=key,false
+            f.track=key
             reset()
         end)
     end
     local apply=W.Button(f,164,79,145,28,"应用到当前装备",function()
         local item=P.Current().items[f.slot]
-        if f.onlyDirect and (not item or not Loot.IsDirectDrop(item.itemID)) then
-            NS.Notify("当前装备没有该装等","red");return
-        end
-        local upgrade,reason=NS.Loot.Upgrade(item,f.track,f.onlyDirect and 9 or f.rank)
+        local upgrade,reason=NS.Loot.Upgrade(item,f.track,f.onlyDirect and 9 or f.rank,P.Current().specID)
         if not upgrade then NS.Notify(reason,"red"); return end
         setSlot(f.slot,upgrade)
     end,"small")
@@ -107,7 +111,7 @@ function NS.BuildPicker(root)
     for i=1,6 do
         local index=i
         local r=W.Button(f,12+(i-1)*50,114,47,27,"",function()
-            f.rank,f.onlyDirect=index,false
+            f.rank,f.wantDirect=index,false
             reset()
         end)
         r.tip=function(self)
@@ -117,15 +121,15 @@ function NS.BuildPicker(root)
         ranks[i]=r
     end
     local ascend=W.Button(f,270,114,39,27,"",function()
-        f.rank,f.onlyDirect=8,false
+        f.rank,f.wantDirect=8,false
         reset()
     end)
     ascend.tip=function(self) W.Tip(self,"晋升毒液石","满级武器、副手、饰品或项链") end
     local high=W.Button(f,270,114,39,27,"",function()
-        f.onlyDirect=true
+        f.wantDirect=f.tab
         reset()
     end)
-    high.tip=function(self) W.Tip(self,"神话 9/6","仅显示史诗首领直接掉落的装备") end
+    high.tip=function(self) W.Tip(self,"史诗直掉","仅显示高于常规升级上限的史诗掉落") end
     local native=W.Label(f,"冒险指南原始装等",12,114,297,27,13,"dim","CENTER")
     local guideButtons={}
     for i,title in ipairs({"全部","普通","英雄","史诗"}) do
@@ -176,10 +180,28 @@ function NS.BuildPicker(root)
         b.source=W.Label(b,"",48,22,215,18,12,"dim")
         b.level=W.Label(b,"",241,2,47,21,14,"gold","RIGHT")
         b.mark=W.Art(b,"check",272,23,16,"mint")
+        -- One catalog row, two distinct selections. The main row keeps
+        -- its Heroic bonus-roll version at the currently selected level.
+        b.direct=W.Button(b,202,22,64,20,"",function()
+            if b.item and b.item.direct and not view:IsSliding() then
+                setSlot(f.slot,b.item.direct)
+            end
+        end,"small")
+        b.direct.tip=function(self)
+            local drop=b.item and b.item.direct
+            if drop and not view:IsSliding() then
+                W.ItemTip(self,drop,"点击选择史诗掉落  ·  "..drop.source)
+            end
+        end
+        b.direct:HookScript("OnHide",function(self)
+            if GameTooltip.GetOwner and GameTooltip:GetOwner()==self then W.HideTip() end
+        end)
         b.tip=function(self)
             if self.item and not view:IsSliding() then
                 local note = self.item.raidName or details(self.item)
-                if self.item.kind=="raid" and self.item.track=="myth" and Loot.IsDirectDrop(self.item.itemID,self.item.sourceID) then
+                if self.item.dropLevel and not self.item.rank then
+                    note=details(self.item).."  ·  装等 "..self.item.ilvl
+                elseif self.item.kind=="raid" and self.item.track=="myth" and (self.item.dropLevel or Loot.IsDirectDrop(self.item.itemID,self.item.sourceID)) then
                     note=details(self.item).."  ·  "..W.Track(self.item).."/6"
                 elseif self.item.kind=="fabled" then
                     preview(self.item)
@@ -216,6 +238,9 @@ function NS.BuildPicker(root)
         local selected=items[item.slot or f.slot]
         local match=selected and selected.link==item.link and selected.guid==item.guid
             and selected.sourceID==item.sourceID
+        if item.kind=="raid" and Loot.IsDirectItem(item) and selected and selected.itemID==item.itemID
+            and selected.ilvl==item.ilvl and (not selected.sourceID or selected.sourceID==item.sourceID)
+            and Loot.IsDirectItem(selected) then match=true end
         if item.kind=="tier" or item.kind=="fabled" then
             b:Paint(item.slot==f.slot)
             local worn=selected and selected.itemID==item.itemID
@@ -229,9 +254,15 @@ function NS.BuildPicker(root)
         end
         b.icon(item)
         b.name:SetText(W.Name(item))
+        b.direct:SetShown(item.direct~=nil)
+        b.source:SetWidth(item.direct and 151 or 215)
+        if item.direct then
+            b.direct.label:SetText("史诗 "..item.direct.ilvl)
+            b.direct:Paint(true)
+        end
         b.source:SetText(details(item))
         b.level:SetText(item.ilvl or (item.journalOnly and "—" or "…"))
-        W.Color(b.level,item.rank==9 and "mint" or "gold")
+        W.Color(b.level,Loot.IsDirectItem(item) and "mint" or "gold")
     end
     function view:Range(first,last,up,down)
         local paging=not f:IsCollection() and f.tab~="craft"
@@ -268,10 +299,23 @@ function NS.BuildPicker(root)
         local craft=self.tab=="craft"
         local fabled=self.tab=="fabled"
         local group=self:IsCollection()
+        -- Reconcile actual plan edits (including undo) without discarding
+        -- unapplied previews on every item-data refresh or tab change.
+        local selected=p.items[self.slot]
+        if not group and selected~=self.committed then
+            local prior=self.committed
+            self.committed=selected
+            self.wantDirect=directTab(selected)
+            if self.wantDirect then
+                self.track="myth"
+            elseif Loot.IsDirectItem(prior) and selected and selected.track and selected.rank then
+                self.track,self.rank=selected.track,selected.rank
+            end
+        end
         local levels=not craft and not fabled and tracks[self.track]~=nil
         local canAscend=levels and not group and Loot.CanAscend(self.slot)
         if self.rank==8 and not canAscend then self.rank=6 end
-        if not levels or self.tab~="raid" or self.track~="myth" then self.onlyDirect=false end
+        self.onlyDirect=levels and self.tab==self.wantDirect and self.track=="myth" or false
         local guide=not levels and (self.tab=="dungeon" or self.tab=="raid")
         local limit=capacity()
         if self.limit~=limit then
@@ -302,12 +346,12 @@ function NS.BuildPicker(root)
         buttons.myth:SetShown(levels)
         apply:SetShown(levels)
         summary:SetShown(tier)
-        if tier then summary:Refresh(p.items) end
+        if tier then summary:Refresh(root.checked and root.checked.items or p.items) end
         for kind,button in pairs(buttons) do
             button:Paint(kind==self.tab or kind==self.track)
         end
-        local source,notice,hasHigh
-        local locked=self.slot==17 and P.OffLocked(p.items[16],p.specID)
+        local source,notice,hasHigh,highLevel
+        local locked=self.slot==17 and P.OffLocked((root.checked or p).items[16],p.specID)
         -- Rebuild links from the committed settings on undo or restore.
         -- Cache refreshes keep the user's unapplied preview.
         if craft and p.items[self.slot]~=forge.committed then forge:Open(p.items[self.slot]) end
@@ -316,8 +360,8 @@ function NS.BuildPicker(root)
         elseif tier then source,notice=Tier.List(p.specID,self.track,self.rank)
         elseif fabled then source,notice=NS.Fabled.List(p.specID,self.ringSlot)
         elseif craft then source,notice=NS.Craft.List(self.slot,p.specID,forge)
-        else source,notice,hasHigh=NS.Loot.List(self.slot,p.specID,self.track,self.onlyDirect and 9 or self.rank,self.guideDifficulty) end
-        hasHigh=levels and self.tab=="raid" and self.track=="myth" and (hasHigh or self.onlyDirect or false)
+        else source,notice,hasHigh,highLevel=NS.Loot.List(self.slot,p.specID,self.track,self.onlyDirect and 9 or self.rank,self.guideDifficulty,self.tab) end
+        hasHigh=levels and self.track=="myth" and (hasHigh or self.onlyDirect or false)
         local n=6+(hasHigh and 1 or 0)+(canAscend and 1 or 0)
         local step=n==8 and 38 or n==7 and 43 or 50
         local width=n==8 and 34 or n==7 and 39 or 47
@@ -330,7 +374,7 @@ function NS.BuildPicker(root)
         high:SetShown(hasHigh)
         if hasHigh then
             resize(high,12+(n-1)*step,114,width)
-            high.label:SetText(tracks.myth[9])
+            high.label:SetText(highLevel and highLevel>0 and highLevel or "直掉")
         end
         high:Paint(self.onlyDirect)
         for i,b in ipairs(ranks) do
@@ -343,7 +387,7 @@ function NS.BuildPicker(root)
         local part=P.names[self.slot] or ""
         local title=tier and Tier.Name() or "选择"..part
         self.title:SetText(fabled and "化生台   ·   装等 389" or craft and ("火花制造   ·   "..part) or
-            title..(levels and ("   ·   "..(self.onlyDirect and "神话 9/6" or W.Track(self).."/6")) or ""))
+            title..(levels and ("   ·   "..(self.onlyDirect and "史诗直掉" or W.Track(self).."/6")) or ""))
         restore.label:SetText(group and "还原"..part or "还原身上")
         clear.label:SetText(group and "清空"..part or "清空部位")
         restore:SetShown(not group or #source>0)
@@ -361,6 +405,7 @@ function NS.BuildPicker(root)
         if tier and Tier.Name():lower():find(search,1,true) then search="" end
         self.list,self.notice={},notice
         for _,item in ipairs(source) do
+            if item.direct and search==tostring(item.direct.ilvl) then item=item.direct end
             if item.kind==self.tab and includes(item,search) then
                 P.Describe(item)
                 self.list[#self.list+1]=item
@@ -386,7 +431,7 @@ function NS.BuildPicker(root)
     end
     function f:OpenCollection(tab)
         local items=P.Current().items
-        self.onlyDirect=false
+        self.onlyDirect,self.wantDirect=false,false
         self.slot,self.tab,self.reveal=nil,tab,true
         self.ringSlot=NS.Fabled.RingSlot(items) or (items[11] and not items[12] and 12 or 11)
         self.search:ClearFocus()
@@ -395,7 +440,8 @@ function NS.BuildPicker(root)
     end
     function f:Open(slot)
         local item=P.Current().items[slot]
-        self.onlyDirect=false
+        self.committed=item
+        self.wantDirect=directTab(item)
         self.slot,self.reveal=slot,true
         self.tab=self.slotTab
         if item then
@@ -403,10 +449,11 @@ function NS.BuildPicker(root)
                 self.tab=item.kind
             end
             if item.track and item.rank then self.track,self.rank=item.track,item.rank==8 and 8 or math.min(6,item.rank) end
+            if self.wantDirect then self.tab,self.track=self.wantDirect,"myth" end
         end
         if self.tab=="craft" then forge:Open(item)
         elseif not NS.Loot.Season() then self.tab="bag" end
-        self.onlyDirect=self.tab=="raid" and item and item.kind=="raid" and item.rank==9 and Loot.IsDirectDrop(item.itemID) or false
+        self.onlyDirect=self.tab==self.wantDirect
         self.slotTab=self.tab
         self.search:SetText("")
         self.search:ClearFocus()

@@ -46,6 +46,10 @@ local function selectedSpec(id)
     return {name="未选专精",icon=134400}
 end
 
+local function specTip(owner,spec)
+    W.Tip(owner,spec.name.."  ·  默认选装",NS.Equipment.Summary(spec.id))
+end
+
 local function hint()
     root.message:SetText("")
     W.Color(root.message,"dim")
@@ -78,14 +82,17 @@ local function menu(parent)
     overlay.view=view
     local function choose(self)
         overlay:Hide()
+        local notice
         if overlay.mode=="spec" then
-            P.ChangeSpec(self.entry.id)
+            local _
+            _,notice=P.ChangeSpec(self.entry.id)
         else
             db.active=self.index
             root.picker:Hide()
             root.ranking:Hide()
         end
         NS.Refresh(true)
+        if notice then NS.Notify(notice,"red") end
     end
     function view:MakeRow(content)
         local b=W.Button(content,0,0,244,34,"",choose,"quiet")
@@ -94,7 +101,9 @@ local function menu(parent)
         b.title=W.Label(b,"",38,0,142,34,14,"text")
         b.meta=W.Label(b,"",182,0,54,34,12,"dim","RIGHT")
         b.tip=function(self)
-            if overlay.mode=="plan" and not view:IsSliding() then W.Tip(self,self.entry.name,self.spec.name) end
+            if view:IsSliding() or not self.entry then return end
+            if overlay.mode=="plan" then W.Tip(self,self.entry.name,self.spec.name)
+            else specTip(self,self.spec) end
         end
         return b
     end
@@ -152,6 +161,7 @@ local function dialog(parent)
         root.picker:Hide()
         root.ranking:Hide()
         NS.Refresh(true)
+        if message then NS.Notify(message,"red") end
     end
     edit:SetScript("OnEscapePressed",dismiss)
     edit:SetScript("OnEnterPressed",confirm)
@@ -203,7 +213,7 @@ local function header(f)
     f.specIcon=W.Texture(spec,nil,6,5,24,24)
     f.specIcon:SetTexCoord(.07,.93,.07,.93)
     f.specName=W.Label(spec,"",38,0,76,34,14,"text")
-    spec.tip=function(self) W.Tip(self,"方案专精") end
+    spec.tip=function(self) specTip(self,selectedSpec(P.Current().specID)) end
     W.Art(spec,"down",118,8,18,"gold")
     local create=W.Button(f,699,15,94,34,"",function() f.dialog:Open("new") end,"accent")
     W.Art(create,"plus",10,8,18,"mint")
@@ -234,13 +244,19 @@ local function header(f)
         if scan.Busy() then W.Tip(self,"正在扫描","点击取消");return end
         local sd=scan.Saved()
         local _,display=NS.Advisor.SeasonKey()
-        local text=(display and "第 "..display.." 赛季  ·  " or "").."在副本外更新掉落"
+        local text=(display and "第 "..display.." 赛季  ·  " or "").."在副本外脱战后更新\n请关闭冒险指南，插件会自动逐个读取副本。"
         if sd then
             local stamp=sd.time and date and date("%m-%d %H:%M",sd.time)
             text=text.."\n上次更新  "..(stamp or "").."  ·  "..sd.items.." 件"
             if sd.flexFallback then text=text.."\n部分弹性史诗预览沿用英雄物品列表。" end
+        else
+            local current=NS.Loot.Season()
+            if current and current.recovered then
+                text=text.."\n当前使用内置的第 2 赛季掉落表。"
+            end
         end
-        W.Tip(self,"更新赛季装备",text)
+        if scan.lastFailure then text=text.."\n最近一次未完成  "..scan.lastFailure end
+        W.Tip(self,"更新赛季装备  ·  /ga refresh",text)
     end
     W.Rect(f,1035,16,1,32,"border")
     W.Action(f,1047,14,36,"close","关闭",function() f:Hide() end)
@@ -275,16 +291,17 @@ local function slotButton(f,slot,index)
         local selected=f.picker:IsShown() and f.picker.slot==slot
         local item=P.Current().items[slot]
         W.Fill(self.fill,(selected or self.hot) and "active" or "base",.9)
-        self.edge:Paint(selected and "mint" or self.hot and "689da7" or "border")
+        local invalid=f.issues and f.issues[slot]
+        self.edge:Paint(invalid and "red" or selected and "mint" or self.hot and "689da7" or "border")
         marker:SetShown(item and (item.kind~="equipped" or item.track~=nil) or false)
         if item then
             setIcon(item)
             level:SetText(item.ilvl or "…")
             name:SetText(W.Name(item))
-            W.Color(name,W.Quality(item))
+            W.Color(name,invalid and "red" or W.Quality(item))
         else
             setIcon(nil,empty)
-            name:SetText((slot==17 and P.OffLocked(P.Current().items[16],P.Current().specID)) and "双手占用" or "选择装备")
+            name:SetText((slot==17 and P.OffLocked((f.checked or P.Current()).items[16],P.Current().specID)) and "双手占用" or "选择装备")
             W.Color(name,"muted")
             level:SetText("—")
         end
@@ -297,7 +314,11 @@ local function slotButton(f,slot,index)
         if item then
             local source=item.source or ""
             if item.kind=="craft" then source=NS.Craft.Description(item) end
-            if item.track then source=source.."  ·  "..W.Track(item).."/6" end
+            if item.dropLevel and not item.rank then source=source.."  ·  史诗掉落 "..item.dropLevel
+            elseif item.track then source=source.."  ·  "..W.Track(item).."/6" end
+            if f.issues and f.issues[slot] then
+                source=source.."\n|cffff827c"..f.issues[slot].." · 未计入配装|r"
+            end
             W.ItemTip(self,item,source)
         else W.Tip(self,P.names[slot],"点击选择装备") end
     end)
@@ -341,7 +362,7 @@ local function stage(f)
     local function dress()
         if not model:IsVisible() or InCombatLockdown() then return end
         model:SetFacing(f.facing or .18)
-        local items=P.Current().items
+        local items=(f.checked or P.Current()).items
         for _,slot in ipairs(visibleSlots) do
             local item=items[slot]
             if not item and model.UndressSlot then
@@ -364,7 +385,7 @@ local function stage(f)
         local look={}
         model.awaitingItem=false
         for _,slot in ipairs(visibleSlots) do
-            local item=P.Current().items[slot]
+            local item=(f.checked or P.Current()).items[slot]
             if item and not item.link then model.awaitingItem=true end
             look[#look+1]=item and item.link or "-"
         end
@@ -402,15 +423,19 @@ function NS.Refresh(appearance)
     if not f or not f:IsShown() or InCombatLockdown() then return end
     local p=P.Current()
     P.Resolve(p.items)
+    local hadIssues=f.issues and next(f.issues)
+    f.checked,f.issues=P.Review(p.items,p.specID)
+    f.picker.checked=f.checked
+    local items=f.checked.items
     local spec=selectedSpec(p.specID)
     f.specName:SetText(spec.name)
     f.specIcon:SetTexture(spec.icon)
     f.planName:SetText(p.name)
     f.character:SetText((UnitName("player") or "").."   ·   "..spec.name..(UnitClass("player") or ""))
-    f.average:SetText("平均装等   "..P.Average(p.items,p.specID))
+    f.average:SetText("平均装等   "..P.Average(items,p.specID))
     f.undo:SetEnabled(not not P.CanUndo())
     f.undo:SetAlpha(P.CanUndo() and 1 or .42)
-    local count=NS.Tier.Count(p.items)
+    local count=NS.Tier.Count(items)
     local fabled=NS.Advisor.IsSeasonThree()
     if f.hasFabled~=fabled then
         f.hasFabled=fabled
@@ -421,12 +446,12 @@ function NS.Refresh(appearance)
     f.season:Paint(f.picker:IsShown() and f.picker.tab=="tier")
     f.season.label:SetText("职业套装     "..count.."/5")
     f.fabled:Paint(f.picker:IsShown() and f.picker.tab=="fabled")
-    f.fabled.label:SetText("异闻装备     "..NS.Fabled.Count(p.items).."/4")
-    f.panel:Refresh(p)
+    f.fabled.label:SetText("异闻装备     "..NS.Fabled.Count(items).."/4")
+    f.panel:Refresh(f.checked)
     layout()
     if f.picker:IsShown() then f.picker:Refresh() end
     for _,b in pairs(f.slots) do b:Paint() end
-    if appearance or f.model.awaitingItem then f:Preview() end
+    if appearance or f.model.awaitingItem or hadIssues or next(f.issues) then f:Preview() end
 end
 
 local function build()
@@ -478,13 +503,21 @@ end
 local function toggle()
     if root and root:IsShown() then root:Hide();return end
     if InCombatLockdown() then print("|cffedd19c星盘配装|r  脱离战斗后可打开。");return end
-    db=P.Open()
+    local reason
+    db,reason=P.Open()
+    if not db then print("|cffedd19c星盘配装|r  "..reason);return end
     if not root then build() end
     root:Show()
 end
 SLASH_GEARATELIER1="/ga"
 SLASH_GEARATELIER2="/gearatelier"
-SlashCmdList.GEARATELIER=toggle
+SlashCmdList.GEARATELIER=function(message)
+    if type(message)~="string" or not message:lower():match("^%s*refresh%s*$") then
+        return toggle()
+    end
+    if not root or not root:IsShown() then toggle() end
+    if root and root:IsShown() and not NS.SeasonScan.Busy() then NS.SeasonScan.Toggle() end
+end
 
 local events=CreateFrame("Frame")
 local queued,redress=false,false

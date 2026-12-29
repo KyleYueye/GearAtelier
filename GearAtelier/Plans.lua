@@ -19,7 +19,7 @@ local function valid(v) return not (issecretvalue and issecretvalue(v)) end
 local function fieldNames(item)
     local row = {}
     for _, key in ipairs({"itemID","link","kind","source","sourceID","name","icon","equipLoc",
-            "quality","ilvl","track","rank","guid","specID","raidName","tokenID",
+            "quality","ilvl","track","rank","dropLevel","guid","specID","raidName","tokenID",
             "crest","craftRank","craftOption","effectID","season"}) do
         local v = item[key]
         if type(v) == "string" or type(v) == "number" then row[key] = v end
@@ -107,15 +107,20 @@ end
 
 function P.Worn(slot)
     local id = GetInventoryItemID("player",slot)
-    if not valid(id) or not id then return end
+    if not valid(id) then return nil,"暂时无法读取身上装备" end
+    if not id then return end
     local link = GetInventoryItemLink("player",slot)
-    if not valid(link) then return end
+    if not valid(link) then return nil,"暂时无法读取身上装备" end
     return P.Describe({itemID=id, link=link, kind="equipped", source="身上装备", guid=getGUID(true,nil,slot)})
 end
 
 local function snapshot()
     local items = {}
-    for _,slot in ipairs(P.slots) do items[slot] = P.Worn(slot) end
+    for _,slot in ipairs(P.slots) do
+        local item,why=P.Worn(slot)
+        if why then return nil,why end
+        items[slot]=item
+    end
     return items
 end
 
@@ -140,16 +145,10 @@ function P.Open()
             GearAtelierDB = db
         end
         if not db.plans[1] then
-            local items=snapshot()
-            if NS.Embellishments and NS.Embellishments.Validate(items) then
-                local accepted={}
-                for _,slot in ipairs(P.slots) do
-                    accepted[slot]=items[slot]
-                    if NS.Embellishments.Validate(accepted) then accepted[slot]=nil end
-                end
-                P.initialNotice="已跳过超出上限的美化装备"
-                items=accepted
-            end
+            local items,reason=snapshot()
+            if not items then db=nil;return nil,reason end
+            local checked,_,notice=P.Review(items,P.ActiveSpec(),true)
+            items,P.initialNotice=checked.items,notice
             db.plans[1] = {name="初始配装", specID=P.ActiveSpec(), items=items}
         end
         if not db.plans[db.active] then db.active = 1 end
@@ -158,15 +157,7 @@ function P.Open()
     return db
 end
 
-function P.OffLocked(main, spec)
-    if not main then return false end
-    if main.equipLoc == "INVTYPE_2HWEAPON" then return spec ~= 72 end
-    if main.equipLoc == "INVTYPE_RANGED" or main.equipLoc == "INVTYPE_RANGEDRIGHT" then
-        local _, _, _, _, _, _, subClass = C_Item.GetItemInfoInstant(main.itemID)
-        return subClass ~= 19 -- wands are one-handed
-    end
-    return false
-end
+P.OffLocked=NS.Equipment.BlocksOffhand
 
 function P.Average(items,spec)
     local total = 0
@@ -181,19 +172,21 @@ end
 
 function P.Bags(slot, spec)
     local list, missing = {}, false
+    local ctx=NS.Equipment.Context(spec)
     for bag=0,NUM_BAG_SLOTS or 4 do
         for pos=1,C_Container.GetContainerNumSlots(bag) do
             local info = C_Container.GetContainerItemInfo(bag,pos)
             if info and valid(info.itemID) and info.itemID then
                 local id = info.itemID
-                local _, _, _, loc = C_Item.GetItemInfoInstant(id)
-                if loc and NS.Loot.Fits(loc,slot,spec) and C_Item.IsEquippableItem(id)
-                    and not (C_Item.IsCosmeticItem and C_Item.IsCosmeticItem(id)) then
-                    local link = info.hyperlink or C_Container.GetContainerItemLink(bag,pos)
+                local ok=NS.Equipment.Check({itemID=id},slot,spec,ctx)
+                if ok==nil then
+                    missing=true
+                elseif ok then
+                    local link=info.hyperlink
+                    if valid(link) and not link then link=C_Container.GetContainerItemLink(bag,pos) end
                     if valid(link) and link then
-                        local item = P.Describe({itemID=id, link=link, kind="bag", source="背包",
+                        list[#list+1] = P.Describe({itemID=id, link=link, kind="bag", source="背包",
                             guid=getGUID(false,bag,pos)})
-                        list[#list+1] = item
                     else
                         missing = true
                         NS.Loot.Request(id)
@@ -233,37 +226,14 @@ function P.Undo()
     p.items, p.specID = old.items, old.specID
 end
 
-local function checkOffhand(p)
-    local off = p.items[17]
-    if P.OffLocked(p.items[16],p.specID)
-        or (off and off.equipLoc and not NS.Loot.Fits(off.equipLoc,17,p.specID)) then
-        p.items[17] = nil
-    end
-end
-
-function P.Import()
-    local items=snapshot()
-    local message=NS.Embellishments and NS.Embellishments.Validate(items)
-    if message then return false,message end
-    checkpoint()
-    P.Current().items = items
-    checkOffhand(P.Current())
-    return true
-end
-
-function P.ChangeSpec(id)
-    local p = P.Current()
-    if p.specID==id then return end
-    checkpoint()
-    p.specID = id
-    checkOffhand(p)
+local function uniqueness(item)
+    if not C_Item.GetItemUniquenessByID then return end
+    local ok,unique,name,limit,id=pcall(C_Item.GetItemUniquenessByID,item.link or ("item:"..item.itemID))
+    if ok and valid(unique) and valid(name) and valid(limit) and valid(id) then return unique,name,limit,id end
 end
 
 local function conflict(items,slot,item,spec)
-    local unique,category,limit,catID
-    if C_Item.GetItemUniquenessByID then
-        unique,category,limit,catID = C_Item.GetItemUniquenessByID(item.link or ("item:"..item.itemID))
-    end
+    local unique,category,limit,catID=uniqueness(item)
     local count = 0
     local grouped = ((catID and catID>0) or (category and category~="")) and limit and limit>0
     for other,part in pairs(items) do
@@ -271,7 +241,7 @@ local function conflict(items,slot,item,spec)
             if item.guid and part.guid == item.guid then return "这件装备已在"..P.names[other] end
             if unique and not grouped and part.itemID == item.itemID then return "这件装备只能佩戴一件" end
             if grouped then
-                local _,name,_,id = C_Item.GetItemUniquenessByID(part.link or ("item:"..part.itemID))
+                local _,name,_,id = uniqueness(part)
                 local ids = catID and catID>0 and id and id>0
                 if (ids and id==catID) or (not ids and category and category~="" and category == name) then
                     count=count+1
@@ -282,14 +252,75 @@ local function conflict(items,slot,item,spec)
     end
 end
 
+-- A refresh uses a separate view. Saved gear isn't rewritten on login, item
+-- load or a real character spec change. Only explicit edits replace a plan.
+function P.Review(items,spec,commit,action)
+    local ctx=NS.Equipment.Context(spec)
+    local view,issues,removed={items={},specID=spec},{},{}
+    local mainReady=false
+    for _,slot in ipairs(P.slots) do
+        local item=items[slot]
+        if item then
+            local ok,why=NS.Equipment.Check(item,slot,spec,ctx)
+            if slot==16 then mainReady=ok end
+            if ok and slot==17 and mainReady and P.OffLocked(view.items[16],spec) then
+                ok,why=false,"主手已占用副手"
+            end
+            if ok and commit then
+                why=(NS.Craft and NS.Craft.Conflict(view,slot,item)) or conflict(view.items,slot,item,spec)
+                if why then ok=false end
+            end
+            if ok==false then
+                issues[slot]=why
+                removed[#removed+1]=P.names[slot]
+            else
+                -- Retain pending items, including GUID, gems and enchantments.
+                view.items[slot]=item
+            end
+        end
+    end
+    local message
+    if #removed>0 then
+        local parts=#removed<=4 and table.concat(removed,"、") or (#removed.." 个部位")
+        message=(action or "已跳过").."不适配的"..parts
+    end
+    return view,issues,message
+end
+
+function P.Import()
+    local items,reason=snapshot()
+    if not items then return false,reason end
+    local message=NS.Embellishments and NS.Embellishments.Validate(items)
+    if message then return false,message end
+    local p=P.Current()
+    local view,_,notice=P.Review(items,p.specID,true)
+    checkpoint()
+    p.items=view.items
+    return true,notice and (notice.."  ·  可撤销")
+end
+
+function P.ChangeSpec(id)
+    local p=P.Current()
+    if p.specID==id then return true end
+    local known=false
+    for _,info in ipairs(P.Specs()) do
+        if info.id==id then known=true;break end
+    end
+    if not known then return false,"方案专精不可用" end
+    local view,_,notice=P.Review(p.items,id,true,"已移除")
+    checkpoint()
+    p.specID,p.items=id,view.items
+    return true,notice and (notice.."  ·  可撤销")
+end
+
 function P.Set(slot, item)
     local p = P.Current()
     if not P.names[slot] then return false,"无效的装备部位" end
     if item then
-        if item.equipLoc and not NS.Loot.Fits(item.equipLoc,slot,p.specID) then
-            return false,"当前专精无法将其放在此部位"
-        end
-        if slot==17 and P.OffLocked(p.items[16],p.specID) then return false,"请先换下双手武器" end
+        local ok,reason=NS.Equipment.Check(item,slot,p.specID)
+        if not ok then return false,reason end
+        local checked=P.Review(p.items,p.specID)
+        if slot==17 and P.OffLocked(checked.items[16],p.specID) then return false,"请先换下双手武器" end
         if NS.Fabled and item.itemID==NS.Fabled.ring and (slot==11 or slot==12) then
             local other=23-slot
             if p.items[other] and p.items[other].itemID==item.itemID then
@@ -301,7 +332,7 @@ function P.Set(slot, item)
                 return true
             end
         end
-        local message = (NS.Craft and NS.Craft.Conflict(p,slot,item)) or conflict(p.items,slot,item,p.specID)
+        local message = (NS.Craft and NS.Craft.Conflict(checked,slot,item)) or conflict(checked.items,slot,item,p.specID)
         if message then return false,message end
     end
     checkpoint()
@@ -332,11 +363,22 @@ function P.Manage(action, name)
             if action=="copy" then
                 for slot,item in pairs(P.Current().items) do items[slot]=fieldNames(item) end
                 spec=P.Current().specID
-            else items=snapshot() end
+            else
+                local reason
+                items,reason=snapshot()
+                if not items then return false,reason end
+            end
             local message=NS.Embellishments and NS.Embellishments.Validate(items)
             if message then return false,message end
+            local notice
+            if action~="copy" then
+                local view,_
+                view,_,notice=P.Review(items,spec,true)
+                items=view.items
+            end
             db.plans[#db.plans+1]={name=name, specID=spec, items=items}
             db.active=#db.plans
+            return true,notice
         end
     end
     return true
